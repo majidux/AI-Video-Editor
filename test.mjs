@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspect, protect, retained, setup, thumbnail, silenceCuts, remainingCuts, englishSubtitleCues } from './media.mjs';
+import { inspect, protect, retained, render, setup, thumbnail, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
 import { uploadPrivate } from './youtube.mjs';
 import { Accounts, chat, chatText } from './accounts.mjs';
 import { createCustomSetting, updateCustomSettings, customGuidance, edgeProtection } from './custom-settings.mjs';
@@ -33,6 +33,9 @@ assert.deepEqual(englishSubtitleCues(speech, [null, 'Yes, let’s go.', 'Let’s
     { start: 3, end: 4, text: 'Come with me.' }]);
 assert.deepEqual(englishSubtitleCues(speech.slice(0, 1), [null]), []);
 assert.throws(() => englishSubtitleCues(speech, [null]), /incomplete subtitles/);
+assert.equal(isMicrophoneTrack('Player Microphone'), true);
+assert.equal(isMicrophoneTrack('Game + Microphone mix'), false);
+assert.equal(isMicrophoneTrack('Audio 1'), false);
 const openingRule = createCustomSetting({ name: 'Keep opening', description: 'Keep the first seconds of the video.',
   target: 'opening', type: 'slider', value: 10, min: 0, max: 30, step: 1 }, []);
 const toggleRule = createCustomSetting({ name: 'Keep reactions', description: 'Preserve visible reactions in cut reviews.',
@@ -131,6 +134,9 @@ try {
   assert.equal(await page.$eval('#progressOverlay', node => node.hidden), true);
   await page.waitForFunction(() => document.querySelector('#video').readyState >= 2);
   assert.equal(await page.$eval('#projectName', node => node.textContent), 'Fixture.mp4');
+  await page.click('#previewSubtitles');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('need a separate microphone track'));
+  assert.equal(await page.$eval('#subtitlePreview', node => node.hidden), true);
   const bounds = id => page.$eval('#' + id, node => {
     const { width, height, top } = node.getBoundingClientRect();
     return { width, height, top };
@@ -221,6 +227,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Exported · '), { timeout: 60000 });
   assert.equal(await page.$eval('#progressOverlay', node => node.hidden), true);
   const output = (await page.$eval('#status', node => node.textContent)).slice('Exported · '.length);
+  assert.match(await page.$eval('#subtitleStatus', node => node.textContent), /need a separate microphone track/);
   const result = await inspect(output);
   assert.equal(Number(result.streams[0].nb_frames), count - 2);
   assert.equal(result.streams[0].width, width - 32);
@@ -443,6 +450,25 @@ try {
   const tools = join(setup, 'tools', 'ffmpeg');
   const [build] = await readdir(tools);
   const ffmpeg = join(tools, build, 'bin', 'ffmpeg.exe');
+  const captionFolder = join(temp, 'caption render');
+  await mkdir(captionFolder);
+  const black = join(captionFolder, 'black.mp4');
+  const blackSource = spawnSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=320x180:r=10:d=3',
+    '-c:v', 'libx264', black], { windowsHide: true, encoding: 'utf8' });
+  assert.equal(blackSource.status, 0, blackSource.stderr);
+  const captioned = await render({ video: black, fps: 10, frames: 30, width: 320, height: 180, tracks: [] },
+    captionFolder, [{ start: 5, end: 15 }], { x: 0, y: 0, width: 320, height: 180 },
+    [{ start: 2, end: 2.8, text: 'Player subtitle' }]);
+  assert.match(await readFile(join(captionFolder, 'captions.srt'), 'utf8'), /00:00:01,000 --> 00:00:01,800/);
+  const frameBrightness = time => {
+    const result = spawnSync(ffmpeg, ['-loglevel', 'error', '-ss', time, '-i', captioned, '-frames:v', '1',
+      '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], { windowsHide: true });
+    assert.equal(result.status, 0, result.stderr.toString());
+    assert.equal(result.stdout.length, 320 * 180);
+    return result.stdout.some(value => value > 150);
+  };
+  assert.equal(frameBrightness('0.2'), false);
+  assert.equal(frameBrightness('1.2'), true);
   const meanVolume = file => {
     const result = spawnSync(ffmpeg, ['-hide_banner', '-i', file, '-vn', '-af', 'volumedetect', '-f', 'null', 'NUL'],
       { encoding: 'utf8', windowsHide: true });

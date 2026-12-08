@@ -4,7 +4,7 @@ import { createReadStream, existsSync, readdirSync } from 'node:fs';
 import { copyFile, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -74,8 +74,14 @@ export async function prepare(file, folder, progress = () => {}) {
   return {
     folder, video, frames, rate, fps: numerator / denominator,
     width: main.width, height: main.height,
-    tracks: streams.filter(stream => stream.codec_type === 'audio').map((track, i) => track.tags?.title || `Audio ${i + 1}`)
+    tracks: original.streams.filter(stream => stream.codec_type === 'audio').map((track, i) =>
+      [track.tags?.title, track.tags?.name, track.tags?.handler_name].find(name =>
+        name && !/^(?:soundhandler|simple_aac_recording\d+)$/i.test(name)) || `Audio ${i + 1}`)
   };
+}
+
+export function isMicrophoneTrack(name = '') {
+  return /\b(?:mic|microphone)\b/i.test(name) && !/\b(?:mix|mixed|game|desktop|combined|all)\b/i.test(name);
 }
 
 export function ranges(items, length) {
@@ -111,39 +117,58 @@ export function protect(cut, speech, fps, buffer = 2) {
 }
 
 export async function savedReview(file, name, project, progress = () => {}) {
+  const empty = { cuts: [], subtitles: [] };
   const stem = basename(name, extname(name));
-  if (name !== basename(name) || !stem || stem === '.' || stem === '..') return [];
+  if (name !== basename(name) || !stem || stem === '.' || stem === '..') return empty;
   const reference = join(setup, 'raw', name);
   const folder = join(setup, 'analysis', stem);
+  const read = async filename => JSON.parse((await readFile(join(folder, filename), 'utf8')).replace(/^\uFEFF/, ''));
   try {
-    const edl = JSON.parse((await readFile(join(folder, 'edl.json'), 'utf8')).replace(/^\uFEFF/, ''));
-    const probe = JSON.parse((await readFile(join(folder, 'source-probe.json'), 'utf8')).replace(/^\uFEFF/, ''));
+    const edl = await read('edl.json');
+    const probe = await read('source-probe.json');
     if (typeof edl.source !== 'string' || resolve(edl.source).toLowerCase() !== reference.toLowerCase() ||
-      edl.buffer_seconds !== 2 || !Number.isFinite(edl.source_duration) ||
+      !Number.isFinite(edl.source_duration) ||
       Math.abs(edl.source_duration - project.frames / project.fps) > 2 / project.fps ||
-      Number(probe.format?.size) !== (await stat(file)).size ||
-      Number(probe.format?.size) !== (await stat(reference)).size) return [];
-    if (resolve(file).toLowerCase() !== reference.toLowerCase()) {
-      progress('Matching this video to its saved cut review…');
+      Number(probe.format?.size) !== (await stat(file)).size) return empty;
+    let original = reference;
+    if (!existsSync(original)) {
+      original = join(setup, '..', 'Recording', 'OBS', name);
+      if (!existsSync(original)) return empty;
+      const actual = await inspect(original);
+      const { filename: _saved, ...savedFormat } = probe.format;
+      const { filename: _actual, ...actualFormat } = actual.format;
+      if (!isDeepStrictEqual(actualFormat, savedFormat) || !isDeepStrictEqual(actual.streams, probe.streams)) return empty;
+    }
+    if (Number(probe.format.size) !== (await stat(original)).size) return empty;
+    if (resolve(file).toLowerCase() !== original.toLowerCase()) {
+      progress('Matching this video to its saved review…');
       const digest = async path => {
         const hash = createHash('sha256');
         for await (const chunk of createReadStream(path)) hash.update(chunk);
         return hash.digest('hex');
       };
-      if (await digest(file) !== await digest(reference)) return [];
+      if (await digest(file) !== await digest(original)) return empty;
     }
+    const savedCues = await read('caption-cues.json').catch(() => null);
+    const subtitles = Array.isArray(savedCues) ? savedCues.flatMap(cue => {
+      const { source_start: start, source_end: end, text } = cue || {};
+      return Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start &&
+        end <= edl.source_duration + .001 && typeof text === 'string' && text.trim()
+        ? [{ start, end, text: text.trim() }] : [];
+    }) : [];
     let cursor = 0;
     const cuts = [];
+    if (edl.buffer_seconds !== 2 || !Array.isArray(edl.cuts)) return { ...empty, subtitles };
     for (const { source_start: start, source_end: end } of edl.cuts) {
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < cursor || end <= start || end > edl.source_duration + .001) return [];
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < cursor || end <= start || end > edl.source_duration + .001) return { ...empty, subtitles };
       cuts.push({ start: Math.ceil(cursor * project.fps - 1e-6), end: Math.min(project.frames, Math.floor(start * project.fps + 1e-6)) });
       cursor = end;
     }
-    if (!cursor) return [];
+    if (!cursor) return { ...empty, subtitles };
     cuts.push({ start: Math.ceil(cursor * project.fps - 1e-6), end: project.frames });
-    return cuts.filter(cut => cut.end > cut.start).map(cut => ({ ...cut, reason: 'Previously reviewed cut' }));
+    return { cuts: cuts.filter(cut => cut.end > cut.start).map(cut => ({ ...cut, reason: 'Previously reviewed cut' })), subtitles };
   } catch {
-    return [];
+    return empty;
   }
 }
 
@@ -312,7 +337,11 @@ export async function analyze(project, track, progress = () => {}, speechOnly = 
       images.push({ frame, image: `data:image/jpeg;base64,${(await readFile(output)).toString('base64')}` });
     }
   }
-  if (!project.tracks.length) return { images, language: '', segments: [] };
+  return { images, ...await transcribe(project, track, progress, speechOnly) };
+}
+
+export async function transcribe(project, track, progress, speechOnly = false) {
+  if (!project.tracks.length) return { language: '', segments: [] };
   const wav = join(project.folder, `speech-${track}.wav`);
   const output = join(project.folder, `${speechOnly ? 'voice-activity' : 'multilingual-speech'}-${track}.json`);
   if (!existsSync(output)) {
@@ -325,5 +354,5 @@ export async function analyze(project, track, progress = () => {}, speechOnly = 
     ]);
   }
   progress(speechOnly ? 'Finding gaps between speech regions…' : 'Reading the speech transcript…');
-  return { images, ...JSON.parse(await readFile(output, 'utf8')) };
+  return JSON.parse(await readFile(output, 'utf8'));
 }

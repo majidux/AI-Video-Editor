@@ -72,6 +72,7 @@ h3 { font-size: 18px; }
 .uploadIcon, .gateIcon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; color: var(--accent); background: #1d3836; font-size: 25px; }
 .picture { position: absolute; overflow: hidden; background: black; }
 .picture video { position: absolute; width: 100%; height: 100%; left: 0; top: 0; }
+.subtitlePreview { position: absolute; bottom: 8%; left: 7%; right: 7%; text-align: center; color: white; font-size: clamp(12px, 2vw, 22px); font-weight: 600; text-shadow: 0 1px 3px black, 0 0 4px black; pointer-events: none; }
 .picture.cropping { cursor: crosshair; touch-action: none; }
 #cropMask { position: absolute; pointer-events: none; outline: 2px solid var(--accent); box-shadow: 0 0 0 100vmax #07090caa; }
 .transport { padding: 8px 13px; min-height: 48px; }
@@ -155,6 +156,8 @@ textarea { padding: 9px; resize: vertical; width: 100%; }
 .playhead::before { content: ''; position: absolute; left: -5px; width: 12px; height: 9px; background: inherit; clip-path: polygon(0 0,100% 0,100% 48%,50% 100%,0 48%); }
 .statusBar { padding: 7px 13px; border-top: 1px solid var(--edge); min-height: 35px; gap: 15px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .statusBar a { color: var(--accent); white-space: nowrap; }
+.statusBar { flex-wrap: wrap; }
+#subtitleStatus:empty { display: none; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 700px) {
   .top { padding: 8px 12px; }

@@ -25,6 +25,7 @@
         <h1>Preview</h1>
         <span id="format" class="muted"></span>
         <label class="volume">Volume <input id="volume" type="range" min="0" max="100" value="100" disabled><output id="volumeValue" for="volume">100%</output></label>
+        <button id="previewSubtitles" disabled>Preview subtitles</button>
         <button id="cropToggle" disabled>Crop</button>
       </div>
       <div id="stage" class="stage">
@@ -36,6 +37,7 @@
         <div id="picture" class="picture" hidden>
           <video id="video" playsinline preload="auto"></video>
           <audio id="backgroundMusic" preload="auto" loop></audio>
+          <div id="subtitlePreview" class="subtitlePreview" hidden></div>
           <div id="cropMask" hidden></div>
         </div>
         <div id="progressOverlay" class="progressOverlay" hidden>
@@ -143,7 +145,7 @@
           </div>
         </div>
       </div>
-      <div class="statusBar"><span id="status" role="status"></span><a id="studio" target="_blank" rel="noopener" hidden>Open in YouTube Studio ↗</a></div>
+      <div class="statusBar"><span id="status" role="status"></span><span id="subtitleStatus" role="status"></span><a id="studio" target="_blank" rel="noopener" hidden>Open in YouTube Studio ↗</a></div>
     </section>
   </main>
   <dialog id="settingsDialog" aria-labelledby="settingsTitle">
@@ -155,7 +157,9 @@
           <label>Speech buffer (seconds) <input id="speechBuffer" type="number" min="0" max="60" step="any" value="2" required></label>
           <p class="muted">Keep this much time on both sides of detected speech.</p>
           <label>Speech track <select id="track"><option value="0">Audio 1</option></select></label>
-          <label class="check"><input id="captions" type="checkbox" checked> English subtitles for non-English speech</label>
+          <label class="check"><input id="microphone" type="checkbox" disabled> Selected track is my microphone</label>
+          <p class="muted">Confirm only a separate microphone track. A game and microphone mix can contain dialogue from both.</p>
+          <label class="check"><input id="captions" type="checkbox" checked> English subtitles for non-English microphone speech</label>
         </fieldset>
         <fieldset>
           <legend>Audio</legend>

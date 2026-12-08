@@ -4,13 +4,14 @@ const backgroundMusic = $('backgroundMusic');
 const picture = $('picture');
 let project, crop, markIn, markOut, cursor = 0, cuttingCrop = false;
 let proposals = [], cuts = [], history = [], localBusy = false, clientMessage = '';
+let subtitleCues = [];
 let queuedEdits = [];
 let reviewedEdit = false;
 let lastReviewInstruction = '';
 let serverProgress = null;
 let auth = {}, authSignature = '', loadingModels = false, modelsFor = null, retryModelsAfter = 0;
 let cropOrigin = null;
-let music = null, defaults = null, savedModel = null, initialReviewSettings = null;
+let music = null, defaults = null, savedModel = null, initialReviewSettings = null, initialSubtitleSettings = null;
 let modelSave = Promise.resolve();
 const reviewTargets = new Set(['cuts', 'opening', 'ending']);
 const removedCustomIds = new Set();
@@ -42,6 +43,7 @@ function updateButtons() {
   const review = needsCutReview() || Boolean($('prompt').value.trim() || queuedEdits.length);
   const finish = $('finish');
   for (const id of ['export', 'cropToggle', 'prev', 'next', 'play']) $(id).disabled = disabled;
+  $('previewSubtitles').disabled = disabled;
   finish.textContent = review && project && auth.connected ? 'Review AI cuts' : 'Finish & upload privately';
   finish.disabled = disabled || !auth.connected || loadingHistory || (!review && !auth.youtube);
   finish.title = review ? 'Run AI cut review' :
@@ -52,6 +54,7 @@ function updateButtons() {
   $('chooseMusic').disabled = disabled;
   $('removeMusic').disabled = localBusy;
   $('track').disabled = !project?.tracks.length;
+  $('microphone').disabled = localBusy || !project?.tracks.length;
   $('effort').disabled = localBusy || $('effort').options.length < 2;
   $('model').disabled = localBusy;
   $('open').disabled = localBusy;
@@ -87,6 +90,7 @@ async function job(task) {
   if (localBusy) return;
   localBusy = true;
   $('studio').hidden = true;
+  $('subtitleStatus').textContent = '';
   updateButtons();
   try { await task(); }
   catch (error) { status(error.message); }
@@ -102,7 +106,7 @@ async function refresh() {
   if (!defaults && auth.settings) restoreSettings(auth.settings);
   if (localBusy && auth.busy) $('status').textContent = auth.busy;
   if (serverProgress && auth.busy && auth.busy !== 'Working…') {
-    const step = serverProgress.fullscreen && auth.exportProgress ? auth.exportProgress : { phase: auth.busy };
+    const step = auth.exportProgress || { phase: auth.busy };
     showProgress({ name: serverProgress.name, ...step });
   } else if (!$('progressOverlay').hidden && auth.importProgress) showProgress(auth.importProgress);
   if (!localBusy) $('status').textContent = clientMessage;
@@ -234,6 +238,21 @@ function showCursor() {
   $('time').textContent = frameTime(cursor);
   $('frame').textContent = `Frame ${cursor + 1} / ${project.frames}`;
   $('scrubber').value = cursor;
+  showSubtitle();
+}
+
+function showSubtitle() {
+  const overlay = $('subtitlePreview');
+  const time = cursor / project.fps;
+  const text = subtitleCues.filter(cue => cue.start <= time && time < cue.end).map(cue => cue.text).join(' ');
+  if (overlay.textContent !== text) overlay.textContent = text;
+  overlay.hidden = !text;
+}
+
+function setSavedSubtitlePreview() {
+  subtitleCues = $('captions').checked && $('track').value === '0' && !$('microphone').checked
+    ? project.savedSubtitles || [] : [];
+  showSubtitle();
 }
 
 function seek(frame, pause = true) {
@@ -371,8 +390,10 @@ function installed(info) {
   setVolume();
   setMusic(null);
   $('track').replaceChildren(...(info.tracks.length ? info.tracks : ['No audio']).map((name, index) => new Option(name, index)));
-  $('track').value = info.tracks.findIndex(name => /mic|speech|voice/i.test(name));
-  if (!$('track').value) $('track').value = '0';
+  const mic = info.microphoneTracks?.[0];
+  const speechTrack = info.tracks.findIndex(name => /speech|voice/i.test(name));
+  $('track').value = mic ?? Math.max(0, speechTrack);
+  $('microphone').checked = mic !== undefined;
   $('drop').hidden = true;
   $('picture').hidden = false;
   $('playhead').hidden = false;
@@ -388,6 +409,7 @@ function installed(info) {
   resetCrop();
   toggleCrop(false);
   cursor = 0;
+  setSavedSubtitlePreview();
   showCursor();
   ruler();
   redraw();
@@ -483,9 +505,19 @@ function clearProposals() {
 
 function input() {
   return { key: project.key, model: $('model').value, track: $('track').value, crop, cuts,
-    captions: auth.connected && $('captions').checked, volume: Number($('volume').value), effort: $('effort').value,
+    captions: $('captions').checked, microphone: $('microphone').checked,
+    volume: Number($('volume').value), effort: $('effort').value,
     speechBuffer: Number($('speechBuffer').value), musicVolume: Number($('musicVolume').value) };
 }
+
+$('previewSubtitles').onclick = () => job(async () => {
+  video.pause();
+  const result = await withServerProgress('Preparing subtitles', 'Checking the microphone track…',
+    () => post('subtitles', input()));
+  subtitleCues = result.cues;
+  showSubtitle();
+  status(result.note || `${subtitleCues.length} English subtitles ready. Play or scrub to preview them.`);
+});
 
 function exportEdit(upload) {
   if (!project) return;
@@ -497,6 +529,7 @@ function exportEdit(upload) {
     try {
       const result = await withServerProgress(name, phase, () => post('finish', { ...input(), upload }), true);
       status(upload ? `Uploaded privately · ${result.title}` : `Exported · ${result.file}`);
+      $('subtitleStatus').textContent = result.subtitleNote || '';
       if (result.url) {
         $('studio').href = result.url;
         $('studio').hidden = false;
@@ -571,6 +604,10 @@ function reviewSettingsKey() {
   return JSON.stringify([$('speechBuffer').value, $('track').value, custom.map(({ id, value }) => [id, value])]);
 }
 
+function subtitleSettingsKey() {
+  return JSON.stringify([$('captions').checked, $('track').value, $('microphone').checked]);
+}
+
 function resetCutReview() {
   reviewedEdit = false;
   lastReviewInstruction = '';
@@ -638,9 +675,13 @@ $('openSettings').onclick = () => {
   $('settingsVolume').value = $('volume').value;
   $('settingsStatus').textContent = '';
   initialReviewSettings = reviewSettingsKey();
+  initialSubtitleSettings = subtitleSettingsKey();
   removedCustomIds.clear();
   renderCustomSettings();
   $('settingsDialog').showModal();
+};
+$('track').onchange = () => {
+  $('microphone').checked = project?.microphoneTracks?.includes(Number($('track').value)) ?? false;
 };
 $('settingsDialog').oncancel = event => {
   event.preventDefault();
@@ -659,6 +700,7 @@ $('settingsForm').onsubmit = event => {
         customValues, removedCustomIds: [...removedCustomIds]
       });
       if (initialReviewSettings !== reviewSettingsKey()) resetCutReview();
+      if (project && initialSubtitleSettings !== subtitleSettingsKey()) setSavedSubtitlePreview();
       $('volume').value = defaults.volume;
       setVolume();
       $('settingsDialog').close();

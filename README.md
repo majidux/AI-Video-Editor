@@ -13,6 +13,8 @@ Open **AI Video Editor.exe** from this folder. The editor runs in its own Window
 
 The app opens one video at a time. Closing the editor window stops active work immediately and clears its working timeline and review state. Completed MP4s and thumbnails remain in **Exports**. An interrupted YouTube upload may already appear in YouTube Studio if YouTube received it before the app closed. On a mixed soundtrack, the local transcript may include game dialogue. Review the suggestions against the source before applying them.
 
+For English subtitles, select your separate microphone under **Settings → Speech track**. Confirm **Selected track is my microphone** if it is unlabeled. Click **Preview subtitles** to see translations as you play or scrub. The same subtitles are burned into the MP4 at export. When the source matches a saved player subtitle analysis, the editor can use it for an existing mixed recording. For a new mixed recording, the editor needs a separate microphone track to reliably exclude game dialogue.
+
 ## Publishing the source
 
 The app stores sign-in credentials and chat history in Windows-protected storage under `%LOCALAPPDATA%\AI Video Editor`. Keep downloaded Google OAuth JSON files outside the checkout. The Git ignore rules exclude generated media, local configuration, and compiled binaries.
