@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Video Editor</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="editor.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true">▶</span><strong>AI Video Editor</strong></div>
+    <div id="projectName" class="projectName">Untitled edit</div>
+    <div class="topActions">
+      <button id="openSettings" class="quiet">Settings</button>
+      <button id="open" class="quiet">Open video</button>
+      <button id="export" class="quiet" disabled>Export MP4</button>
+      <button id="finish" class="primary" disabled>Finish &amp; upload privately</button>
+    </div>
+  </header>
+  <main id="workspace">
+    <div id="editorPanels" class="editorPanels">
+    <section id="previewPanel" class="viewer">
+      <div class="sectionBar">
+        <h1>Preview</h1>
+        <span id="format" class="muted"></span>
+        <label class="volume">Volume <input id="volume" type="range" min="0" max="100" value="100" disabled><output id="volumeValue" for="volume">100%</output></label>
+        <button id="cropToggle" disabled>Crop</button>
+      </div>
+      <div id="stage" class="stage">
+        <button id="drop" class="drop">
+          <span class="uploadIcon" aria-hidden="true">↑</span>
+          <strong>Drop a video here</strong>
+          <span>or browse files</span>
+        </button>
+        <div id="picture" class="picture" hidden>
+          <video id="video" playsinline preload="auto"></video>
+          <audio id="backgroundMusic" preload="auto" loop></audio>
+          <div id="cropMask" hidden></div>
+        </div>
+        <div id="progressOverlay" class="progressOverlay" hidden>
+          <div class="progressCard">
+            <strong id="progressTitle"></strong>
+            <div class="progressDetails"><span id="progressPhase" role="status"></span><span id="progressPercent" aria-hidden="true"></span></div>
+            <progress id="progressBar" max="1" aria-label="Current step progress"></progress>
+          </div>
+        </div>
+      </div>
+      <div class="transport">
+        <output id="time">00:00:00.000</output>
+        <div class="transportActions">
+          <button id="prev" title="Previous frame (Left arrow)" aria-label="Previous frame" disabled>◀|</button>
+          <button id="play" title="Play or pause (Space)" aria-label="Play" disabled>▶</button>
+          <button id="next" title="Next frame (Right arrow)" aria-label="Next frame" disabled>|▶</button>
+        </div>
+        <span id="frame" class="muted">Frame —</span>
+      </div>
+      <div id="cropControls" class="cropControls" hidden>
+        <span>Drag a crop in the preview</span>
+        <label>X <input id="x" type="number" step="2" min="0"></label>
+        <label>Y <input id="y" type="number" step="2" min="0"></label>
+        <label>Width <input id="width" type="number" step="2" min="2"></label>
+        <label>Height <input id="height" type="number" step="2" min="2"></label>
+        <button id="cropReset">Reset</button><button id="cropDone" class="accent">Done</button>
+      </div>
+    </section>
+    <div id="panelDivider" class="divider" role="separator" aria-label="Resize Preview and AI Assistant"
+      aria-controls="previewPanel assistantPanel" aria-orientation="vertical" tabindex="0"></div>
+    <aside id="assistantPanel" class="sidebar">
+      <div class="sectionBar"><h2>AI Assistant</h2><button id="chatLogout" class="quiet" hidden>Sign out</button></div>
+      <div id="gate" class="gate">
+        <div class="gateIcon" aria-hidden="true">✦</div>
+        <h3>Sign in to edit with AI</h3>
+        <p>Describe the cuts you want, then review them on the timeline.</p>
+        <select id="accounts" aria-label="ChatGPT account" hidden></select>
+        <button id="chatLogin" class="light" data-oai-siwc-button>Continue with ChatGPT</button>
+        <div id="chatAuthStatus" class="muted" role="status"></div>
+      </div>
+      <div id="assistant" class="assistant" hidden>
+        <div class="aiSettings">
+          <label>Model <select id="model"><option value="gpt-6.2-sol" data-efforts="low,medium,high,xhigh,max">GPT-6.2 Sol</option></select></label>
+          <label>Effort <select id="effort" title="Reasoning effort for ChatGPT requests"></select></label>
+          <span id="accountLabel" class="muted"></span>
+          <span id="modelStatus" class="muted" role="status" hidden></span>
+          <div class="planUsage">
+            <span>Using ChatGPT plan</span>
+            <span id="planStatus" role="status"></span>
+          </div>
+        </div>
+        <div id="messages" class="messages" aria-live="polite"></div>
+        <div id="proposals" class="proposals" hidden>
+          <div class="reviewBar">
+            <strong>Proposed cuts</strong>
+            <label class="check"><input type="checkbox" id="selectAllCuts" aria-controls="proposalList"> Select all cuts</label>
+            <label class="check"><input type="checkbox" id="previewCuts"> Preview edit</label>
+          </div>
+          <div id="proposalList"></div>
+          <div class="reviewBar"><button id="discard">Discard proposals</button><button id="approve" class="accent">Approve selected</button></div>
+        </div>
+        <form id="chatForm" class="composer">
+          <label for="prompt" class="sr">Ask a question or describe your edits</label>
+          <textarea id="prompt" rows="3" placeholder="Ask a question or describe your edits…"></textarea>
+          <button id="send" type="submit" class="primary sendButton" aria-label="Send message" title="Send (Enter)" disabled>
+            <span class="sendIcon" aria-hidden="true"></span>
+          </button>
+        </form>
+      </div>
+      <div id="youtubePanel" class="youtube">
+        <strong>YouTube</strong>
+        <div class="youtubeActions">
+          <button id="youtubeLogin">Connect YouTube</button>
+        </div>
+        <div id="youtubeAuthStatus" class="muted" role="status">Private uploads</div>
+      </div>
+    </aside>
+    </div>
+    <div id="timelineDivider" class="divider" role="separator" aria-label="Resize Timeline"
+      aria-controls="editorPanels timelinePanel" aria-orientation="horizontal" tabindex="0"></div>
+    <section id="timelinePanel" class="timeline">
+      <div class="sectionBar">
+        <h2>Timeline</h2><span id="cutCount" class="muted" hidden></span>
+        <div class="timelineActions">
+          <button id="markIn" title="Set cut start (I)" disabled>Mark in</button>
+          <button id="markOut" title="Set cut end (O)" disabled>Mark out</button>
+          <button id="addCut" class="accent" disabled>Add cut</button>
+          <button id="undo" disabled>Undo cut</button>
+          <button id="resetTimeline" title="Clear cuts and markers and reset the playhead and zoom" disabled>Reset timeline</button>
+        </div>
+        <label class="zoom">Zoom <input id="zoom" type="range" min="1" max="30" value="1" aria-label="Timeline zoom"></label>
+      </div>
+      <div class="tracks">
+        <div class="trackLabels"><div>Source</div><div>Video 1</div></div>
+        <div id="timelineScroll" class="timelineScroll">
+          <div id="sheet" class="sheet">
+            <div id="ruler" class="ruler"></div>
+            <div id="lane" class="lane">
+              <div id="filmstrip" class="filmstrip"></div>
+              <span id="laneName">Import a video to begin</span>
+            </div>
+            <div id="overlays" class="overlays"></div>
+            <div id="playhead" class="playhead" hidden></div>
+            <input id="scrubber" class="sr" type="range" min="0" max="0" value="0" aria-label="Timeline playhead">
+          </div>
+        </div>
+      </div>
+      <div class="statusBar"><span id="status" role="status"></span><a id="studio" target="_blank" rel="noopener" hidden>Open in YouTube Studio ↗</a></div>
+    </section>
+  </main>
+  <dialog id="settingsDialog" aria-labelledby="settingsTitle">
+    <form id="settingsForm">
+      <header class="sectionBar"><h2 id="settingsTitle">Settings</h2><button id="saveSettings" class="primary" type="submit">Done</button></header>
+      <div class="settingsBody">
+        <fieldset>
+          <legend>Editing</legend>
+          <label>Speech buffer (seconds) <input id="speechBuffer" type="number" min="0" max="60" step="any" value="2" required></label>
+          <p class="muted">Keep this much time on both sides of detected speech.</p>
+          <label>Speech track <select id="track"><option value="0">Audio 1</option></select></label>
+          <label class="check"><input id="captions" type="checkbox" checked> English subtitles for non-English speech</label>
+        </fieldset>
+        <fieldset>
+          <legend>Audio</legend>
+          <label>Original audio (%) <input id="settingsVolume" type="number" min="0" max="100" step="1" value="100" required></label>
+          <label>Background music (%) <input id="musicVolume" type="number" min="0" max="100" step="1" value="20" required></label>
+          <div class="musicControls">
+            <button id="chooseMusic" type="button" disabled>Choose music</button>
+            <button id="removeMusic" type="button" class="quiet" hidden>Remove</button>
+            <input id="musicFile" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.opus" hidden>
+          </div>
+          <p id="musicName" class="muted">No music added</p>
+        </fieldset>
+        <fieldset>
+          <legend>Custom settings</legend>
+          <p id="customSettingsEmpty" class="muted">Ask in chat to add a setting for future edits.</p>
+          <div id="customSettingsList"></div>
+        </fieldset>
+        <p id="settingsStatus" class="muted" role="status"></p>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

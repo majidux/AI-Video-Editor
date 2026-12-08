@@ -1,0 +1,1025 @@
+const $ = id => document.getElementById(id);
+const video = $('video');
+const backgroundMusic = $('backgroundMusic');
+const picture = $('picture');
+let project, crop, markIn, markOut, cursor = 0, cuttingCrop = false;
+let proposals = [], cuts = [], history = [], localBusy = false, clientMessage = '';
+let queuedEdits = [];
+let reviewedEdit = false;
+let lastReviewInstruction = '';
+let serverProgress = null;
+let auth = {}, authSignature = '', loadingModels = false, modelsFor = null, retryModelsAfter = 0;
+let cropOrigin = null;
+let music = null, defaults = null, savedModel = null, initialReviewSettings = null;
+let modelSave = Promise.resolve();
+const reviewTargets = new Set(['cuts', 'opening', 'ending']);
+const removedCustomIds = new Set();
+const customInputs = new Map();
+let historyFor = null, loadingHistory = false;
+const cropFields = ['x', 'y', 'width', 'height'];
+
+async function post(path, value = {}, other = {}) {
+  const response = await fetch(path, {
+    method: 'POST', headers: { 'x-editor': '1', 'content-type': 'application/json', ...other },
+    body: value instanceof File ? value : JSON.stringify(value)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+function message(text, user = false) {
+  const bubble = document.createElement('div');
+  bubble.className = 'message' + (user ? ' user' : '');
+  bubble.textContent = text;
+  $('messages').append(bubble);
+  $('messages').scrollTop = $('messages').scrollHeight;
+  return bubble;
+}
+
+function updateButtons() {
+  const disabled = !project || localBusy;
+  const review = needsCutReview() || Boolean($('prompt').value.trim() || queuedEdits.length);
+  const finish = $('finish');
+  for (const id of ['export', 'cropToggle', 'prev', 'next', 'play']) $(id).disabled = disabled;
+  finish.textContent = review && project && auth.connected ? 'Review AI cuts' : 'Finish & upload privately';
+  finish.disabled = disabled || !auth.connected || loadingHistory || (!review && !auth.youtube);
+  finish.title = review ? 'Run AI cut review' :
+    !auth.youtube ? 'Connect YouTube to upload' : 'Render and upload as Private';
+  $('volume').disabled = disabled || !project.tracks.length;
+  $('openSettings').disabled = localBusy;
+  $('saveSettings').disabled = localBusy;
+  $('chooseMusic').disabled = disabled;
+  $('removeMusic').disabled = localBusy;
+  $('track').disabled = !project?.tracks.length;
+  $('effort').disabled = localBusy || $('effort').options.length < 2;
+  $('model').disabled = localBusy;
+  $('open').disabled = localBusy;
+  $('drop').disabled = localBusy;
+  $('send').disabled = localBusy || loadingHistory || !auth.connected || !$('prompt').value.trim();
+  $('markIn').disabled = disabled;
+  $('markOut').disabled = disabled;
+  $('addCut').disabled = disabled || !markedCut();
+  $('undo').disabled = disabled || !history.length;
+  $('resetTimeline').disabled = disabled;
+  const selectedCuts = proposals.filter(cut => cut.selected).length;
+  const allCuts = $('selectAllCuts');
+  allCuts.disabled = disabled || !proposals.length;
+  allCuts.checked = proposals.length > 0 && selectedCuts === proposals.length;
+  allCuts.indeterminate = selectedCuts > 0 && selectedCuts < proposals.length;
+  $('approve').disabled = disabled || !selectedCuts;
+  $('discard').disabled = localBusy;
+  for (const id of ['chatLogin', 'chatLogout', 'youtubeLogin']) {
+    $(id).disabled = localBusy || (id === 'chatLogin' && auth.openaiPending) || (id === 'youtubeLogin' && auth.youtubePending);
+  }
+}
+
+function needsCutReview() {
+  return !reviewedEdit || proposals.some(cut => cut.selected);
+}
+
+function status(text) {
+  clientMessage = text;
+  $('status').textContent = text;
+}
+
+async function job(task) {
+  if (localBusy) return;
+  localBusy = true;
+  $('studio').hidden = true;
+  updateButtons();
+  try { await task(); }
+  catch (error) { status(error.message); }
+  finally {
+    localBusy = false;
+    await refresh().catch(() => {});
+    updateButtons();
+  }
+}
+
+async function refresh() {
+  auth = await fetch('status').then(res => res.json());
+  if (!defaults && auth.settings) restoreSettings(auth.settings);
+  if (localBusy && auth.busy) $('status').textContent = auth.busy;
+  if (serverProgress && auth.busy && auth.busy !== 'Working…') {
+    const step = serverProgress.fullscreen && auth.exportProgress ? auth.exportProgress : { phase: auth.busy };
+    showProgress({ name: serverProgress.name, ...step });
+  } else if (!$('progressOverlay').hidden && auth.importProgress) showProgress(auth.importProgress);
+  if (!localBusy) $('status').textContent = clientMessage;
+  $('gate').hidden = auth.connected;
+  $('assistant').hidden = !auth.connected;
+  $('chatLogout').hidden = !auth.email;
+  $('accountLabel').textContent = auth.email || '';
+  const planStatus = $('planStatus');
+  planStatus.textContent = auth.planLimitReached ? 'Usage limit reached' : '';
+  $('chatAuthStatus').textContent = auth.errors.openai || (auth.openaiPending ? 'Complete sign-in in your browser.' : '');
+  $('youtubeAuthStatus').textContent = auth.errors.youtube || (auth.youtubePending ? 'Complete sign-in in your browser.' :
+    auth.youtube ? 'Connected · Private uploads' : 'Private uploads');
+  $('youtubeLogin').textContent = auth.youtube ? 'Disconnect' : 'Connect YouTube';
+  const signature = JSON.stringify(auth.accounts);
+  if (signature !== authSignature) {
+    authSignature = signature;
+    const accounts = $('accounts');
+    accounts.replaceChildren(new Option('Use another ChatGPT account', ''),
+      ...auth.accounts.map(account => new Option(account.email, account.client)));
+    if (auth.accounts.length) accounts.value = auth.accounts[0].client;
+    accounts.hidden = !auth.accounts.length;
+  }
+  updateButtons();
+  await restoreChat();
+  if (auth.historyError && !localBusy) status(auth.historyError);
+  await refreshModels();
+}
+
+function modelStatus(text) {
+  $('modelStatus').textContent = text;
+  $('modelStatus').hidden = !text;
+}
+
+function modelAccount() {
+  return auth.connected ? auth.activeAccount || 'connected' : null;
+}
+
+async function restoreChat() {
+  const account = modelAccount();
+  if (account === historyFor) return;
+  historyFor = account;
+  $('messages').replaceChildren();
+  loadingHistory = Boolean(account);
+  updateButtons();
+  if (!account) return;
+  try {
+    const response = await fetch('chat-history');
+    if (!response.ok) throw new Error('Chat history could not be loaded.');
+    const history = await response.json();
+    if (historyFor !== account) return;
+    for (const { question, answer } of history) {
+      message(question, true);
+      message(answer);
+    }
+  } catch (error) {
+    if (historyFor === account) message(error.message).classList.add('error');
+  } finally {
+    if (historyFor === account) {
+      loadingHistory = false;
+      updateButtons();
+    }
+  }
+}
+
+async function refreshModels() {
+  const account = modelAccount();
+  if (!account) {
+    modelsFor = null;
+    retryModelsAfter = 0;
+    modelStatus('');
+    return;
+  }
+  if (loadingModels || localBusy || modelsFor === account || Date.now() < retryModelsAfter) return;
+  loadingModels = true;
+  modelStatus('Loading available models…');
+  try {
+    const models = await post('models');
+    if (modelAccount() !== account) return;
+    if (!models.length) throw new Error('This ChatGPT account returned no selectable models.');
+    const current = savedModel?.model || $('model').value;
+    $('model').replaceChildren(...models.map(({ slug, name, efforts = [] }) => {
+      const option = new Option(name || slug, slug);
+      option.dataset.efforts = efforts.join(',');
+      return option;
+    }));
+    if (models.some(model => model.slug === current)) $('model').value = current;
+    updateEffortOptions();
+    if (savedModel && $('model').value === savedModel.model &&
+        Array.from($('effort').options).some(option => option.value === savedModel.effort)) $('effort').value = savedModel.effort;
+    savedModel = null;
+    modelsFor = account;
+    modelStatus(models.length === 1 ? 'One model is available on this account.' : '');
+  } catch (error) {
+    if (modelAccount() === account) {
+      retryModelsAfter = Date.now() + 15000;
+      modelStatus(error.message);
+    }
+  } finally { loadingModels = false; }
+}
+
+function updateEffortOptions() {
+  const labels = { low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+  const levels = ($('model').selectedOptions[0]?.dataset.efforts || '').split(',').filter(level => labels[level]);
+  const effort = $('effort');
+  const selection = effort.selectedIndex < 0 ? 'low' : effort.value;
+  effort.replaceChildren(new Option('Model default', ''), ...levels.map(level => new Option(labels[level], level)));
+  if (levels.includes(selection)) effort.value = selection;
+  effort.disabled = localBusy || !levels.length;
+}
+
+function saveModel() {
+  const selection = { model: $('model').value, effort: $('effort').value };
+  modelSave = modelSave.then(() => post('settings', selection)).catch(error => modelStatus(error.message));
+}
+
+$('model').onchange = () => { savedModel = null; updateEffortOptions(); saveModel(); };
+$('effort').onchange = saveModel;
+updateEffortOptions();
+
+function timestamp(seconds) {
+  return new Date(Math.max(0, seconds) * 1000).toISOString().slice(11, 23);
+}
+
+function frameTime(frame) { return timestamp(frame / project.fps); }
+function percentage(frame) { return 100 * frame / project.frames; }
+
+function showCursor() {
+  $('playhead').style.left = percentage(cursor) + '%';
+  $('time').textContent = frameTime(cursor);
+  $('frame').textContent = `Frame ${cursor + 1} / ${project.frames}`;
+  $('scrubber').value = cursor;
+}
+
+function seek(frame, pause = true) {
+  if (!project) return;
+  if (pause) video.pause();
+  cursor = Math.max(0, Math.min(project.frames - 1, frame));
+  if (video.readyState) video.currentTime = (cursor + .25) / project.fps;
+  showCursor();
+}
+
+function keepPlayback() {
+  if (!project || video.paused || video.seeking) return;
+  const frame = Math.min(project.frames - 1, Math.floor(video.currentTime * project.fps + 0.0001));
+  const exclusions = [...cuts, ...($('previewCuts').checked ? proposals.filter(cut => cut.selected) : [])];
+  const ended = exclusions.filter(cut => cut.start <= frame && frame < cut.end);
+  if (ended.length) {
+    const next = Math.max(...ended.map(cut => cut.end));
+    if (next >= project.frames) video.pause();
+    else seek(next, false);
+  } else {
+    cursor = frame;
+    showCursor();
+  }
+}
+
+function tick() {
+  keepPlayback();
+  video.requestVideoFrameCallback(tick);
+}
+video.requestVideoFrameCallback(tick);
+video.addEventListener('loadedmetadata', () => seek(0));
+for (const event of ['play', 'pause', 'ended']) video.addEventListener(event, () => {
+  $('play').textContent = video.paused ? '▶' : 'Ⅱ';
+  $('play').setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+});
+video.addEventListener('error', () => status('The video could not be played. Reopen it to try again.'));
+for (const event of ['play', 'playing', 'pause', 'seeked', 'ended']) video.addEventListener(event, syncMusic);
+for (const event of ['waiting', 'seeking']) video.addEventListener(event, () => backgroundMusic.pause());
+backgroundMusic.addEventListener('loadedmetadata', syncMusic);
+$('previewCuts').addEventListener('change', syncMusic);
+
+function togglePlay() {
+  if (video.paused) video.play().catch(error => status(error.message));
+  else video.pause();
+}
+
+function drawRange(item, kind, description) {
+  const bar = document.createElement('div');
+  bar.className = 'range ' + kind;
+  bar.style.left = percentage(item.start) + '%';
+  bar.style.width = percentage(item.end - item.start) + '%';
+  bar.title = description;
+  $('overlays').append(bar);
+}
+
+function markedCut() {
+  if (markIn == null || markOut == null) return null;
+  return { start: Math.min(markIn, markOut), end: Math.max(markIn, markOut) + 1 };
+}
+
+function redraw() {
+  if (!project) return;
+  $('overlays').replaceChildren();
+  for (const cut of cuts) drawRange(cut, 'cut', 'Approved cut');
+  for (const cut of proposals.filter(item => item.selected)) drawRange(cut, 'proposalRange', cut.reason);
+  const anchor = markIn ?? markOut;
+  if (anchor != null) drawRange(markedCut() ?? { start: anchor, end: anchor + 1 }, 'selection', 'Marked range');
+  $('cutCount').hidden = !cuts.length;
+  $('cutCount').textContent = `${cuts.length} applied`;
+  $('proposals').hidden = !proposals.length;
+  updateButtons();
+}
+
+function ruler() {
+  if (!project) return;
+  $('ruler').replaceChildren();
+  $('sheet').style.width = `${100 * Number($('zoom').value)}%`;
+  const count = Math.max(2, Math.floor($('sheet').clientWidth / 110));
+  const step = Math.max(1, Math.ceil(project.frames / count));
+  for (let frame = 0; frame < project.frames; frame += step) {
+    const tick = document.createElement('span');
+    tick.className = 'tick';
+    tick.style.left = percentage(frame) + '%';
+    tick.textContent = frameTime(frame);
+    $('ruler').append(tick);
+  }
+}
+
+function fit() {
+  if (!project) return;
+  const area = $('stage').getBoundingClientRect();
+  const rect = cuttingCrop ? { width: project.width, height: project.height } : crop;
+  const scale = Math.min(area.width / rect.width, area.height / rect.height);
+  picture.style.width = rect.width * scale + 'px';
+  picture.style.height = rect.height * scale + 'px';
+  video.style.width = project.width * scale + 'px';
+  video.style.height = project.height * scale + 'px';
+  video.style.left = (cuttingCrop ? 0 : -crop.x * scale) + 'px';
+  video.style.top = (cuttingCrop ? 0 : -crop.y * scale) + 'px';
+  $('cropMask').style.left = crop.x * scale + 'px';
+  $('cropMask').style.top = crop.y * scale + 'px';
+  $('cropMask').style.width = crop.width * scale + 'px';
+  $('cropMask').style.height = crop.height * scale + 'px';
+  for (const field of cropFields) $(field).value = crop[field];
+}
+
+function toggleCrop(active) {
+  cuttingCrop = active;
+  $('cropControls').hidden = !active;
+  $('cropMask').hidden = !active;
+  picture.classList.toggle('cropping', active);
+  if (active) video.pause();
+  fit();
+}
+
+function resetCrop() {
+  crop = { x: 0, y: 0, width: project.width, height: project.height };
+  fit();
+}
+
+function installed(info) {
+  if (!info) { status(''); return; }
+  project = info;
+  cuts = []; history = []; proposals = []; queuedEdits = [];
+  reviewedEdit = false;
+  lastReviewInstruction = '';
+  markIn = markOut = null;
+  $('previewCuts').checked = false;
+  $('projectName').textContent = info.name;
+  $('laneName').textContent = info.name;
+  $('lane').classList.add('ready');
+  $('sheet').classList.add('ready');
+  $('format').textContent = `${info.width} × ${info.height} · ${Number(info.fps.toFixed(3))} fps`;
+  $('volume').value = defaults?.volume ?? 100;
+  setVolume();
+  setMusic(null);
+  $('track').replaceChildren(...(info.tracks.length ? info.tracks : ['No audio']).map((name, index) => new Option(name, index)));
+  $('track').value = info.tracks.findIndex(name => /mic|speech|voice/i.test(name));
+  if (!$('track').value) $('track').value = '0';
+  $('drop').hidden = true;
+  $('picture').hidden = false;
+  $('playhead').hidden = false;
+  $('filmstrip').replaceChildren(...info.samples.map(frame => {
+    const image = new Image();
+    image.alt = '';
+    image.draggable = false;
+    image.src = `sample/${info.key}/${frame}`;
+    return image;
+  }));
+  $('scrubber').max = info.frames - 1;
+  video.src = 'media/' + info.key;
+  resetCrop();
+  toggleCrop(false);
+  cursor = 0;
+  showCursor();
+  ruler();
+  redraw();
+  status('Video ready');
+}
+
+function showProgress({ name, phase, fraction }) {
+  $('progressTitle').textContent = name;
+  if ($('progressPhase').textContent !== phase) $('progressPhase').textContent = phase;
+  if (Number.isFinite(fraction)) {
+    $('progressBar').value = fraction;
+    $('progressPercent').textContent = Math.floor(fraction * 100) + '%';
+  } else {
+    $('progressBar').removeAttribute('value');
+    $('progressPercent').textContent = '';
+  }
+  $('progressOverlay').hidden = false;
+}
+
+async function withServerProgress(name, phase, request, fullscreen = false) {
+  const overlay = $('progressOverlay');
+  serverProgress = { name, fullscreen };
+  overlay.classList.toggle('exportProgress', fullscreen);
+  showProgress({ name, phase });
+  try { return await request(); }
+  finally {
+    serverProgress = null;
+    overlay.hidden = true;
+    overlay.classList.remove('exportProgress');
+  }
+}
+
+function runImport(load, name, phase) {
+  return job(async () => {
+    video.pause();
+    status(phase);
+    showProgress({ name, phase });
+    try { installed(await load()); }
+    finally { $('progressOverlay').hidden = true; }
+  });
+}
+
+function importFile(file) {
+  if (!file) return;
+  return runImport(() => post('import', file, {
+    'content-type': 'application/octet-stream', 'x-video-name': encodeURIComponent(file.name)
+  }), file.name, 'Copying video to the editor…');
+}
+
+function browse() {
+  return runImport(() => post('browse'), 'Video import', 'Choose a video in the Windows file picker…');
+}
+
+function add(items) {
+  const next = [...cuts, ...items];
+  const sorted = [...next].sort((a, b) => a.start - b.start);
+  let end = 0;
+  for (const cut of sorted) {
+    if (cut.start > end) break;
+    end = Math.max(end, cut.end);
+  }
+  if (end === project.frames) { status('Keep at least one frame in the edit.'); return false; }
+  history.push(cuts);
+  cuts = next;
+  return true;
+}
+
+function review() {
+  $('proposalList').replaceChildren(...proposals.map(cut => {
+    const row = document.createElement('div');
+    row.className = 'proposal';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = cut.selected;
+    check.setAttribute('aria-label', 'Select cut at ' + frameTime(cut.start));
+    check.onchange = () => { cut.selected = check.checked; redraw(); };
+    const label = document.createElement('span');
+    label.textContent = `${frameTime(cut.start)}–${frameTime(cut.end)} · ${cut.reason}${cut.touchesSpeech ? ' · Near speech' : ''}`;
+    const jump = document.createElement('button');
+    jump.textContent = 'Jump';
+    jump.onclick = () => seek(cut.start);
+    row.append(check, label, jump);
+    return row;
+  }));
+  redraw();
+}
+
+function clearProposals() {
+  proposals = [];
+  $('previewCuts').checked = false;
+  review();
+}
+
+function input() {
+  return { key: project.key, model: $('model').value, track: $('track').value, crop, cuts,
+    captions: auth.connected && $('captions').checked, volume: Number($('volume').value), effort: $('effort').value,
+    speechBuffer: Number($('speechBuffer').value), musicVolume: Number($('musicVolume').value) };
+}
+
+function exportEdit(upload) {
+  if (!project) return;
+  job(async () => {
+    video.pause();
+    const phase = upload ? 'Preparing your private upload…' : 'Preparing your MP4…';
+    const name = upload ? 'Exporting and uploading privately' : 'Exporting MP4';
+    status(phase);
+    try {
+      const result = await withServerProgress(name, phase, () => post('finish', { ...input(), upload }), true);
+      status(upload ? `Uploaded privately · ${result.title}` : `Exported · ${result.file}`);
+      if (result.url) {
+        $('studio').href = result.url;
+        $('studio').hidden = false;
+      }
+    } catch (error) {
+      const latest = await fetch('status').then(res => res.json());
+      if (latest.videoId) {
+        $('studio').href = 'https://studio.youtube.com/video/' + encodeURIComponent(latest.videoId) + '/edit';
+        $('studio').hidden = false;
+      }
+      throw new Error(latest.file ? error.message + ' · Local export: ' + latest.file : error.message);
+    }
+  });
+}
+
+function setVolume() {
+  const volume = Number($('volume').value);
+  video.volume = volume / 100;
+  $('volumeValue').textContent = volume + '%';
+}
+
+function restoreSettings(settings) {
+  defaults = settings;
+  savedModel = { model: settings.model, effort: settings.effort };
+  $('speechBuffer').value = settings.speechBuffer;
+  $('captions').checked = settings.captions;
+  $('volume').value = settings.volume;
+  $('settingsVolume').value = settings.volume;
+  $('musicVolume').value = settings.musicVolume;
+  setVolume();
+  if (Array.from($('model').options).some(option => option.value === settings.model)) {
+    $('model').value = settings.model;
+    updateEffortOptions();
+    if (Array.from($('effort').options).some(option => option.value === settings.effort)) $('effort').value = settings.effort;
+  }
+}
+
+function syncMusic() {
+  if (!music || !project || !Number.isFinite(backgroundMusic.duration) || backgroundMusic.duration <= 0) return;
+  backgroundMusic.volume = Number($('musicVolume').value) / 100;
+  if (video.paused || video.ended) { backgroundMusic.pause(); return; }
+  const sourceFrame = video.currentTime * project.fps;
+  const removed = [...cuts, ...($('previewCuts').checked ? proposals.filter(cut => cut.selected) : [])]
+    .sort((a, b) => a.start - b.start);
+  let editedFrame = sourceFrame;
+  let previousEnd = 0;
+  for (const cut of removed) {
+    if (cut.start >= sourceFrame) break;
+    const end = Math.min(sourceFrame, cut.end);
+    editedFrame -= Math.max(0, end - Math.max(previousEnd, cut.start));
+    previousEnd = Math.max(previousEnd, end);
+  }
+  const time = Math.max(0, editedFrame / project.fps) % backgroundMusic.duration;
+  if (backgroundMusic.paused || Math.abs(backgroundMusic.currentTime - time) > .12) backgroundMusic.currentTime = time;
+  if (backgroundMusic.paused) backgroundMusic.play().catch(() => {});
+}
+
+function setMusic(track) {
+  music = track;
+  backgroundMusic.pause();
+  if (track) backgroundMusic.src = 'music/' + track.key;
+  else {
+    backgroundMusic.removeAttribute('src');
+    backgroundMusic.load();
+  }
+  $('removeMusic').hidden = !track;
+  $('musicName').textContent = track ? track.name : 'No music added';
+}
+
+function reviewSettingsKey() {
+  const custom = (defaults?.customSettings || []).filter(setting => reviewTargets.has(setting.target));
+  return JSON.stringify([$('speechBuffer').value, $('track').value, custom.map(({ id, value }) => [id, value])]);
+}
+
+function resetCutReview() {
+  reviewedEdit = false;
+  lastReviewInstruction = '';
+  clearProposals();
+}
+
+function renderCustomSettings() {
+  const list = $('customSettingsList');
+  const settings = (defaults?.customSettings || []).filter(setting => !removedCustomIds.has(setting.id));
+  customInputs.clear();
+  $('customSettingsEmpty').hidden = settings.length > 0;
+  list.replaceChildren(...settings.map(setting => {
+    const row = document.createElement('div');
+    row.className = 'customSetting';
+    const header = document.createElement('div');
+    header.className = 'reviewBar';
+    const name = document.createElement('strong');
+    name.textContent = setting.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'quiet';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove ' + setting.name);
+    remove.onclick = () => {
+      removedCustomIds.add(setting.id);
+      customInputs.delete(setting.id);
+      row.remove();
+      $('customSettingsEmpty').hidden = list.childElementCount > 0;
+    };
+    header.append(name, remove);
+    const description = document.createElement('p');
+    description.className = 'muted';
+    description.textContent = setting.description;
+    const control = document.createElement(setting.type === 'dropdown' ? 'select' : 'input');
+    control.setAttribute('aria-label', setting.name);
+    const label = document.createElement('label');
+    if (setting.type === 'checkbox') {
+      label.className = 'check';
+      control.type = 'checkbox';
+      control.checked = setting.value;
+      label.append(control, 'Enabled');
+    } else if (setting.type === 'slider') {
+      control.type = 'range';
+      control.min = setting.min;
+      control.max = setting.max;
+      control.step = setting.step;
+      control.value = setting.value;
+      const readout = document.createElement('output');
+      control.oninput = () => { readout.textContent = control.value + (setting.unit ? ' ' + setting.unit : ''); };
+      control.oninput();
+      label.append(control, readout);
+    } else {
+      control.replaceChildren(...setting.options.map(option => new Option(option, option)));
+      control.value = setting.value;
+      label.append(control);
+    }
+    customInputs.set(setting.id, { setting, control });
+    row.append(header, description, label);
+    return row;
+  }));
+}
+
+$('openSettings').onclick = () => {
+  video.pause();
+  $('settingsVolume').value = $('volume').value;
+  $('settingsStatus').textContent = '';
+  initialReviewSettings = reviewSettingsKey();
+  removedCustomIds.clear();
+  renderCustomSettings();
+  $('settingsDialog').showModal();
+};
+$('settingsDialog').oncancel = event => {
+  event.preventDefault();
+  if (!localBusy) $('settingsForm').requestSubmit();
+};
+$('settingsForm').onsubmit = event => {
+  event.preventDefault();
+  job(async () => {
+    $('settingsStatus').textContent = 'Saving settings…';
+    try {
+      const customValues = Object.fromEntries([...customInputs].map(([id, { setting, control }]) => [id,
+        setting.type === 'checkbox' ? control.checked : setting.type === 'slider' ? Number(control.value) : control.value]));
+      defaults = await post('settings', {
+        speechBuffer: Number($('speechBuffer').value), captions: $('captions').checked,
+        volume: Number($('settingsVolume').value), musicVolume: Number($('musicVolume').value),
+        customValues, removedCustomIds: [...removedCustomIds]
+      });
+      if (initialReviewSettings !== reviewSettingsKey()) resetCutReview();
+      $('volume').value = defaults.volume;
+      setVolume();
+      $('settingsDialog').close();
+    } catch (error) {
+      $('settingsStatus').textContent = error.message;
+      throw error;
+    }
+  });
+};
+$('chooseMusic').onclick = () => $('musicFile').click();
+$('musicFile').onchange = () => {
+  const file = $('musicFile').files[0];
+  $('musicFile').value = '';
+  if (!file || !project) return;
+  job(async () => {
+    $('settingsStatus').textContent = 'Preparing background music…';
+    try {
+      setMusic(await post('music', file, {
+        'content-type': 'application/octet-stream',
+        'x-video-name': encodeURIComponent(file.name),
+        'x-project-key': project.key
+      }));
+      $('settingsStatus').textContent = '';
+    } catch (error) {
+      $('settingsStatus').textContent = error.message;
+      throw error;
+    }
+  });
+};
+$('removeMusic').onclick = () => job(async () => {
+  try {
+    await post('music-remove', { key: project.key });
+    setMusic(null);
+    $('settingsStatus').textContent = '';
+  } catch (error) {
+    $('settingsStatus').textContent = error.message;
+    throw error;
+  }
+});
+
+$('volume').oninput = setVolume;
+$('open').onclick = browse;
+$('drop').onclick = browse;
+$('prev').onclick = () => seek(cursor - 1);
+$('next').onclick = () => seek(cursor + 1);
+$('play').onclick = togglePlay;
+$('cropToggle').onclick = () => toggleCrop(!cuttingCrop);
+$('cropDone').onclick = () => toggleCrop(false);
+$('cropReset').onclick = resetCrop;
+$('zoom').oninput = ruler;
+$('scrubber').oninput = event => seek(Number(event.target.value));
+$('markIn').onclick = () => { markIn = cursor; redraw(); };
+$('markOut').onclick = () => { markOut = cursor; redraw(); };
+$('addCut').onclick = () => {
+  const range = markedCut();
+  if (range && add([range])) {
+    markIn = markOut = null;
+    redraw();
+    status('Cut added to the timeline.');
+  }
+};
+$('undo').onclick = () => { cuts = history.pop(); redraw(); status('Last cut undone.'); };
+$('resetTimeline').onclick = () => {
+  if (cuts.length) history.push(cuts);
+  cuts = [];
+  markIn = markOut = null;
+  queuedEdits = [];
+  reviewedEdit = false;
+  lastReviewInstruction = '';
+  clearProposals();
+  $('zoom').value = 1;
+  ruler();
+  $('timelineScroll').scrollLeft = 0;
+  seek(0);
+  status('Timeline reset.');
+};
+$('discard').onclick = () => {
+  reviewedEdit = false;
+  clearProposals();
+  syncMusic();
+  status('Suggestions discarded. You can run AI cut review again.');
+};
+$('selectAllCuts').onchange = event => {
+  for (const cut of proposals) cut.selected = event.target.checked;
+  review();
+  syncMusic();
+};
+async function updateApprovedPreview() {
+  const sorted = [...cuts].sort((a, b) => a.start - b.start);
+  const nextKept = frame => sorted.reduce((at, cut) => cut.start <= at && at < cut.end ? cut.end : at, frame);
+  const next = nextKept(cursor);
+  seek(next < project.frames ? next : nextKept(0));
+  if (video.seeking) {
+    await new Promise(resolve => {
+      const timeout = AbortSignal.timeout(3000);
+      video.addEventListener('seeked', resolve, { once: true, signal: timeout });
+      timeout.addEventListener('abort', resolve, { once: true });
+    });
+  }
+}
+
+$('approve').onclick = () => job(async () => {
+  const selected = proposals.filter(cut => cut.selected).map(({ start, end }) => ({ start, end }));
+  const count = `${selected.length} ${selected.length === 1 ? 'cut' : 'cuts'}`;
+  const name = `Applying ${count}`;
+  video.pause();
+  showProgress({ name, phase: 'Updating the timeline…' });
+  try {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (!add(selected)) return;
+    reviewedEdit = true;
+    proposals = proposals.filter(cut => !cut.selected);
+    if (proposals.length) review();
+    else clearProposals();
+    showProgress({ name, phase: 'Refreshing the preview…' });
+    await updateApprovedPreview();
+    status(`${count} applied. Preview ready.`);
+  } finally {
+    $('progressOverlay').hidden = true;
+  }
+});
+$('finish').onclick = () => {
+  const draft = $('prompt').value.trim();
+  const entered = [...queuedEdits, draft].filter(Boolean).join('\n');
+  if (!entered && !needsCutReview()) { exportEdit(true); return; }
+  const instruction = entered || lastReviewInstruction;
+  video.pause();
+  if (draft) message(draft, true);
+  else if (!instruction) message('Review cuts using my saved preferences.', true);
+  const pending = entered ? proposals.map(({ start, end }) => ({ start, end })) : [];
+  const working = instruction ? 'Preparing cut proposal…' : 'Reviewing the video with your saved preferences…';
+  respondInChat(working, () => withServerProgress('Reviewing AI cuts', working,
+    () => post('propose', { ...input(), instruction, pending, useDefaults: !instruction })), result => {
+    lastReviewInstruction = instruction;
+    queuedEdits = [];
+    if ($('prompt').value.trim() === draft) $('prompt').value = '';
+    showProposals(result.cuts, !entered);
+  });
+};
+$('export').onclick = () => exportEdit(false);
+$('prompt').oninput = updateButtons;
+
+function showProposals(cuts, replace) {
+  const previous = new Map(proposals.map(cut => [`${cut.start}:${cut.end}`, cut]));
+  const byRange = replace ? new Map() : new Map(previous);
+  for (const cut of cuts) {
+    const key = `${cut.start}:${cut.end}`;
+    if (!byRange.has(key)) byRange.set(key, { ...cut, selected: previous.get(key)?.selected ?? (!cut.touchesSpeech && !cut.needsReview) });
+  }
+  proposals = [...byRange.values()].sort((a, b) => a.start - b.start);
+  if (replace || cuts.length || !proposals.length) reviewedEdit = !proposals.length;
+  if (!proposals.length) $('previewCuts').checked = false;
+  review();
+  status(proposals.length ? 'Review the proposed cuts before applying them.' : 'No cuts were proposed.');
+}
+
+function respondInChat(working, request, onAnswer) {
+  job(async () => {
+    const reply = message(working);
+    status(working);
+    try {
+      const result = await request();
+      reply.textContent = result.answer;
+      onAnswer(result);
+    } catch (error) {
+      reply.textContent = error.message;
+      reply.classList.add('error');
+      throw error;
+    } finally { $('messages').scrollTop = $('messages').scrollHeight; }
+  });
+}
+
+$('chatForm').onsubmit = event => {
+  event.preventDefault();
+  if ($('send').disabled) return;
+  const prompt = $('prompt').value.trim();
+  const state = project ? input() : { model: $('model').value, effort: $('effort').value };
+  message(prompt, true);
+  respondInChat('ChatGPT is replying…', () => post('ask', { ...state, question: prompt }), result => {
+    if ($('prompt').value.trim() === prompt) $('prompt').value = '';
+    if (result.customSetting) {
+      defaults = { ...defaults, customSettings: [...(defaults?.customSettings || []), result.customSetting] };
+      if (reviewTargets.has(result.customSetting.target)) resetCutReview();
+    }
+    if (result.editRequested) queuedEdits.push(prompt);
+    status(result.customSetting ? 'Custom setting saved.' : result.editRequested ? 'Edit request ready for review.' : '');
+  });
+};
+$('prompt').onkeydown = event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  if (!$('send').disabled) $('chatForm').requestSubmit($('send'));
+};
+
+$('chatLogin').onclick = () => job(async () => {
+  await post('chat-signin', { account: $('accounts').value });
+  status('');
+});
+$('chatLogout').onclick = () => job(async () => {
+  await post('chat-signout');
+  $('messages').replaceChildren();
+  queuedEdits = [];
+  lastReviewInstruction = '';
+  reviewedEdit = false;
+  clearProposals();
+  status('');
+});
+$('youtubeLogin').onclick = () => job(async () => {
+  const result = await post(auth.youtube ? 'youtube-signout' : 'youtube-signin');
+  status(result?.setup ? 'Google Cloud opened. Download your Desktop app OAuth JSON and drop it onto the YouTube panel.' : '');
+});
+function importYouTubeConfig(file) {
+  return job(async () => {
+    let config;
+    try { config = JSON.parse(await file.text()); }
+    catch { throw new Error('Choose a valid Google OAuth Desktop app JSON file.'); }
+    await post('youtube-config', config);
+    await post('youtube-signin');
+    status('');
+  });
+}
+
+const even = value => Math.round(value / 2) * 2;
+function applyCrop(x, y, width, height) {
+  x = Math.max(0, Math.min(project.width - 2, even(x)));
+  y = Math.max(0, Math.min(project.height - 2, even(y)));
+  crop = { x, y, width: Math.max(2, Math.min(project.width - x, even(width))), height: Math.max(2, Math.min(project.height - y, even(height))) };
+  fit();
+}
+for (const field of cropFields) $(field).onchange = () => applyCrop(...cropFields.map(key => Number($(key).value) || 0));
+function cropPoint(event) {
+  const rect = picture.getBoundingClientRect();
+  return { x: (event.clientX - rect.left) / rect.width * project.width, y: (event.clientY - rect.top) / rect.height * project.height };
+}
+picture.onpointerdown = event => {
+  if (!cuttingCrop || localBusy) return;
+  cropOrigin = cropPoint(event);
+  picture.setPointerCapture(event.pointerId);
+};
+picture.onpointermove = event => {
+  if (!cropOrigin) return;
+  const point = cropPoint(event);
+  applyCrop(Math.min(cropOrigin.x, point.x), Math.min(cropOrigin.y, point.y),
+    Math.abs(cropOrigin.x - point.x), Math.abs(cropOrigin.y - point.y));
+};
+picture.onpointerup = picture.onpointercancel = () => { cropOrigin = null; };
+
+const sheet = $('sheet');
+function scrub(event) {
+  const rect = sheet.getBoundingClientRect();
+  seek(Math.floor((event.clientX - rect.left) / rect.width * project.frames));
+}
+sheet.onpointerdown = event => {
+  if (!project || localBusy || event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  sheet.setPointerCapture(event.pointerId);
+  sheet.classList.add('scrubbing');
+  scrub(event);
+};
+sheet.onpointermove = event => {
+  if (sheet.hasPointerCapture(event.pointerId)) scrub(event);
+};
+sheet.onlostpointercapture = () => sheet.classList.remove('scrubbing');
+sheet.ondragstart = event => event.preventDefault();
+document.addEventListener('keydown', event => {
+  if (!project || localBusy || /INPUT|TEXTAREA|SELECT|BUTTON/.test(event.target.tagName)) return;
+  const bind = { ' ': togglePlay, ArrowLeft: () => seek(cursor - 1), ArrowRight: () => seek(cursor + 1),
+    i: $('markIn').onclick, o: $('markOut').onclick };
+  if (bind[event.key]) { event.preventDefault(); bind[event.key](); }
+});
+const youtubePanel = $('youtubePanel');
+function clearDragHighlight() {
+  $('stage').classList.remove('dragging');
+  youtubePanel.classList.remove('dragging');
+}
+document.addEventListener('dragover', event => {
+  if (event.dataTransfer.types.includes('Files')) {
+    event.preventDefault();
+    const configTarget = !auth.youtube && youtubePanel.contains(event.target) &&
+      [...event.dataTransfer.items].some(item => item.kind === 'file' && (!item.type || item.type === 'application/json'));
+    $('stage').classList.toggle('dragging', !configTarget);
+    youtubePanel.classList.toggle('dragging', configTarget);
+  }
+});
+document.addEventListener('dragleave', event => {
+  if (!event.relatedTarget) clearDragHighlight();
+});
+document.addEventListener('drop', event => {
+  event.preventDefault();
+  clearDragHighlight();
+  const file = event.dataTransfer.files[0];
+  if (!file) return;
+  if (/\.json$/i.test(file.name)) {
+    if (!auth.youtube && youtubePanel.contains(event.target)) importYouTubeConfig(file);
+    else if (!auth.youtube) status('Drop the Google OAuth JSON onto the YouTube panel.');
+    return;
+  }
+  importFile(file);
+});
+
+const stackedPanels = matchMedia('(max-width: 700px)');
+
+function resizeDivider(divider, container, panel, axis, property) {
+  let drag;
+  const total = direction => {
+    const style = getComputedStyle(container);
+    return direction === 'x'
+      ? container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      : container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  };
+  const size = direction => direction === 'x' ? panel.offsetWidth : panel.offsetHeight;
+  const update = () => {
+    const direction = axis();
+    divider.setAttribute('aria-orientation', direction === 'x' ? 'vertical' : 'horizontal');
+    divider.setAttribute('aria-valuenow', Math.round(100 * size(direction) / total(direction)));
+  };
+  function resize(direction, pixels) {
+    const percent = Math.max(0, Math.min(100, 100 * pixels / total(direction)));
+    container.style.setProperty(property(direction), `${percent}%`);
+  }
+  divider.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    divider.focus({ preventScroll: true });
+    const direction = axis();
+    drag = {
+      direction, start: direction === 'x' ? event.clientX : event.clientY,
+      size: size(direction)
+    };
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add('resizing');
+  };
+  divider.onpointermove = event => {
+    if (!drag || !divider.hasPointerCapture(event.pointerId)) return;
+    const position = drag.direction === 'x' ? event.clientX : event.clientY;
+    resize(drag.direction, drag.size + drag.start - position);
+  };
+  divider.onlostpointercapture = () => {
+    drag = null;
+    divider.classList.remove('resizing');
+  };
+  divider.onkeydown = event => {
+    const direction = axis();
+    const grow = direction === 'x' ? 'ArrowLeft' : 'ArrowUp';
+    const shrink = direction === 'x' ? 'ArrowRight' : 'ArrowDown';
+    const sizes = { [grow]: size(direction) + 32, [shrink]: size(direction) - 32, Home: 0, End: total(direction) };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resize(direction, sizes[event.key]);
+  };
+  divider.ondblclick = () => container.style.removeProperty(property(axis()));
+  new ResizeObserver(update).observe(panel);
+  update();
+}
+
+resizeDivider($('panelDivider'), $('editorPanels'), $('assistantPanel'),
+  () => stackedPanels.matches ? 'y' : 'x',
+  direction => direction === 'x' ? '--assistant-width' : '--assistant-height');
+resizeDivider($('timelineDivider'), $('workspace'), $('timelinePanel'), () => 'y', () => '--timeline-height');
+new ResizeObserver(fit).observe($('stage'));
+new ResizeObserver(ruler).observe($('timelineScroll'));
+refresh().catch(error => status(error.message));
+setInterval(() => refresh().catch(error => status(error.message)), 1100);
