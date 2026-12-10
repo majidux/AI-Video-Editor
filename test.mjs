@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspect, protect, retained, render, setup, thumbnail, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
+import { inspect, protect, retained, render, renderSequence, setup, thumbnail, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
 import { uploadPrivate } from './youtube.mjs';
 import { Accounts, chat, chatText } from './accounts.mjs';
 import { createCustomSetting, updateCustomSettings, customGuidance, edgeProtection } from './custom-settings.mjs';
@@ -14,6 +14,10 @@ assert.deepEqual(retained([{ start: 5, end: 9 }, { start: 4, end: 5 }], 12),
   [{ start: 0, end: 4 }, { start: 9, end: 12 }]);
 assert.equal(protect({ start: 70, end: 90 }, [{ start: 5, end: 6 }], 20), false);
 assert.throws(() => retained([{ start: 0, end: 12 }], 12));
+assert.deepEqual(renderSequence([{ start: 4, end: 6 }], 10,
+  [{ start: 4, end: 6, original: false }, { start: 0, end: 10, original: true }]),
+  [{ start: 4, end: 6 }, { start: 0, end: 4 }, { start: 6, end: 10 }]);
+assert.throws(() => renderSequence([], 10, [{ start: 2, end: 10, original: true }]), /Invalid timeline clip/);
 const gaps = silenceCuts([{ start: 1, end: 3 }, { start: 10, end: 12 }, { start: 16, end: 17 }],
   { frames: 600, fps: 30 });
 assert.deepEqual(gaps.map(({ start, end, needsReview }) => ({ start, end, needsReview })),
@@ -104,9 +108,13 @@ try {
   assert.equal(await page.$eval('#effort', node => node.value), 'low');
   await page.type('#prompt', 'Can I ask without a video?');
   assert.equal(await page.$('#start'), null);
-  assert.equal(await page.$eval('#finish', node => node.disabled), true);
+  assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
+  assert.equal(await page.$eval('#uploadPrivate', node => node.disabled), false);
+  await page.click('#reviewAI');
+  assert.equal(await page.$eval('#status', node => node.textContent), 'Open a video first.');
   assert.equal(await page.$eval('#send', node => node.getAttribute('aria-label')), 'Send message');
   assert.equal(await page.$eval('#send', node => node.textContent.trim()), '');
+  await page.focus('#prompt');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('#messages').textContent.includes('Yes, you can ask questions without a video.'));
   assert.equal(await page.$eval('#prompt', node => node.value), '');
@@ -184,12 +192,77 @@ try {
     width: document.querySelector('#video').videoWidth, height: document.querySelector('#video').videoHeight,
     fps: Number(document.querySelector('#format').textContent.match(/([\d.]+) fps/)[1])
   }));
+  const seekFrame = frame => page.$eval('#scrubber', (node, frame) => {
+    node.value = frame;
+    node.dispatchEvent(new Event('input'));
+  }, frame);
+  const menuAction = async id => {
+    await page.focus('#sheet');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('F10');
+    await page.keyboard.up('Shift');
+    await page.waitForSelector('#timelineMenu', { visible: true });
+    await page.click('#' + id);
+    await page.waitForSelector('#timelineMenu', { hidden: true });
+  };
+  await seekFrame(9);
+  await menuAction('markOut');
+  assert.equal(await page.$eval('#copyRange', node => node.disabled), true);
+  await seekFrame(5);
+  await menuAction('markIn');
+  assert.equal(await page.$eval('#copyRange', node => node.disabled), false);
+  await menuAction('copyRange');
+  await seekFrame(9);
+  const openingLane = await (await page.$('#lane')).boundingBox();
+  await page.waitForFunction(fps => {
+    const video = document.querySelector('#video');
+    return !video.seeking && Math.floor(video.currentTime * fps) === 9;
+  }, {}, fps);
+  const timeBeforeMenu = await page.$eval('#video', node => node.currentTime);
+  await page.mouse.click(openingLane.x + openingLane.width / (count * 2), openingLane.y + openingLane.height / 2, { button: 'right' });
+  await page.waitForSelector('#timelineMenu', { visible: true });
+  assert.equal(await page.$eval('#scrubber', node => Number(node.value)), 9);
+  assert.equal(await page.$eval('#video', node => node.currentTime), timeBeforeMenu);
+  await page.click('#pasteRange');
+  assert.equal(await page.$$eval('.range.pasted', nodes => nodes.length), 1);
+  assert.equal(await page.$eval('.range.pasted', node => node.style.left), '0%');
+  assert.equal(await page.$eval('#scrubber', node => Number(node.max)), count + 4);
+  await page.waitForFunction((fps) => {
+    const video = document.querySelector('#video');
+    return !video.seeking && Math.floor(video.currentTime * fps) === 5;
+  }, {}, fps);
+  await page.click('#video');
+  await page.waitForFunction(() => !document.querySelector('#video').paused);
+  await page.waitForFunction(() => Number(document.querySelector('#scrubber').value) >= 5);
+  await page.click('#video');
+  assert.equal(await page.$eval('#video', node => node.paused), true);
+  await page.click('#export');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Exported · '), { timeout: 60000 });
+  const withPaste = (await page.$eval('#status', node => node.textContent)).slice('Exported · '.length);
+  assert.equal(Number((await inspect(withPaste)).streams[0].nb_frames), count + 5);
+  await menuAction('undo');
+  assert.equal(await page.$$eval('.range.pasted', nodes => nodes.length), 0);
+  await seekFrame(5);
+  await menuAction('markIn');
+  await seekFrame(9);
+  await menuAction('markOut');
+  await menuAction('cutRange');
+  assert.equal(await page.$$eval('.range.cut', nodes => nodes.length), 1);
+  await seekFrame(12);
+  await menuAction('pasteRange');
+  await page.waitForFunction((fps) => {
+    const video = document.querySelector('#video');
+    return !video.seeking && Math.floor(video.currentTime * fps) === 5;
+  }, {}, fps);
+  await menuAction('undo');
+  await menuAction('undo');
+  await seekFrame(0);
   await page.click('#next');
   assert.match(await page.$eval('#frame', node => node.textContent), /^Frame 2 /);
-  await page.click('#markIn');
+  await menuAction('markIn');
   await page.click('#next');
-  await page.click('#markOut');
-  await page.click('#addCut');
+  await menuAction('markOut');
+  await menuAction('addCut');
   assert.equal(await page.$$eval('.range.cut', items => items.length), 1);
   const lane = await (await page.$('#lane')).boundingBox();
   const point = fraction => [lane.x + lane.width * fraction, lane.y + lane.height / 2];
@@ -209,6 +282,8 @@ try {
   assert.equal(await page.$$eval('.range.cut', items => items.length), 1);
   assert.equal(page.url(), url);
   await page.click('#cropToggle');
+  await page.click('#picture');
+  assert.equal(await page.$eval('#video', node => node.paused), true);
   await page.$eval('#width', node => { node.value = Number(node.value) - 32; node.dispatchEvent(new Event('change')); });
   await page.click('#cropDone');
   const exporting = await page.evaluate(() => {
@@ -252,6 +327,7 @@ try {
   let youtubeSignIns = 0;
   let reviewPhase = '';
   let releaseReview;
+  let failReview = false;
   let exportProgress = null;
   let releaseUpload;
   await page.setRequestInterception(true);
@@ -260,6 +336,10 @@ try {
     if (path.endsWith('/propose')) {
       const { instruction, useDefaults, effort, pending } = JSON.parse(request.postData());
       pendingRequests.push({ instruction, useDefaults, effort, pending });
+      if (failReview) {
+        failReview = false;
+        return request.respond({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Test review error.' }) });
+      }
       if (pendingRequests.length === 1) {
         reviewPhase = 'Transcribing speech locally…';
         await new Promise(resolve => { releaseReview = resolve; });
@@ -273,6 +353,8 @@ try {
         exportProgress = { phase: 'Creating the title, description, and thumbnail…' };
         await new Promise(resolve => { releaseUpload = resolve; });
         exportProgress = null;
+        if (uploadRequests.length === 1) return request.respond({ status: 400, contentType: 'application/json',
+          body: JSON.stringify({ error: 'Test upload interrupted.' }) });
         return request.respond({ contentType: 'application/json', body: JSON.stringify({ title: 'Private upload test' }) });
       }
     }
@@ -319,10 +401,10 @@ try {
   assert.deepEqual(configImports, [mockCredentials]);
   assert.equal(youtubeSignIns, 2);
   assert.equal(await page.$eval('#prompt', node => node.value), '');
-  assert.equal(await page.$eval('#finish', node => node.textContent), 'Review AI cuts');
-  assert.equal(await page.$eval('#finish', node => node.disabled), false);
+  assert.equal(await page.$eval('#reviewAI', node => node.textContent), 'Review AI cuts');
+  assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
   youtubeConnected = true;
-  await page.click('#finish');
+  await page.click('#reviewAI');
   await page.waitForSelector('#progressOverlay', { visible: true });
   assert.equal(await page.$eval('#progressTitle', node => node.textContent), 'Reviewing AI cuts');
   assert.equal(await page.$eval('#progressBar', node => node.hasAttribute('value')), false);
@@ -335,12 +417,11 @@ try {
   assert.equal(await page.$$eval('.range.cut', items => items.length), 1);
   assert.equal(await page.$$eval('.proposalRange', items => items.length), 2);
   const reviewReady = () => page.waitForFunction(() => {
-    const button = document.querySelector('#finish');
-    return button.textContent === 'Review AI cuts' && !button.disabled;
+    return !document.querySelector('#export').disabled;
   });
   const rerunReview = async () => {
     const response = page.waitForResponse(item => item.url().endsWith('/propose'));
-    await page.click('#finish');
+    await page.click('#reviewAI');
     await response;
     await reviewReady();
     assert.equal(await page.$$eval('.proposal', items => items.length), 2);
@@ -361,10 +442,10 @@ try {
   await page.type('#prompt', 'Find one more cut.');
   await page.click('#send');
   await page.waitForFunction(() => document.querySelector('#prompt').value === '' &&
-    document.querySelector('#finish').textContent === 'Review AI cuts' && !document.querySelector('#finish').disabled);
+    !document.querySelector('#export').disabled);
   const defaultReview = { instruction: '', useDefaults: true, effort: 'high', pending: [] };
   assert.deepEqual(pendingRequests, [defaultReview, defaultReview, defaultReview]);
-  await page.click('#finish');
+  await page.click('#reviewAI');
   await page.waitForFunction(() => document.querySelectorAll('.proposal').length === 3);
   assert.deepEqual(pendingRequests, [
     defaultReview, defaultReview, defaultReview,
@@ -398,34 +479,37 @@ try {
   });
   assert.deepEqual(approvalProgress, { visible: true, title: 'Applying 2 cuts', phase: 'Updating the timeline…' });
   await page.waitForFunction(() => document.querySelector('#status').textContent === '2 cuts applied. Preview ready.' &&
-    !document.querySelector('#finish').disabled);
+    !document.querySelector('#export').disabled);
   assert.equal(await page.$eval('#progressOverlay', node => node.hidden), true);
   assert.match(await page.$eval('#frame', node => node.textContent), /^Frame 5 /);
   assert.equal(await page.$$eval('.range.cut', items => items.length), 3);
   assert.equal(await page.$$eval('.proposal', items => items.length), 1);
   assert.equal(await page.$$eval('.proposalRange', items => items.length), 0);
-  assert.equal(await page.$eval('#finish', node => node.textContent), 'Finish & upload privately');
-  await page.click('#finish');
+  assert.equal(await page.$eval('#uploadPrivate', node => node.textContent), 'Upload privately');
+  await page.click('#uploadPrivate');
   await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Creating the title, description, and thumbnail…');
   assert.equal(await page.$eval('#progressTitle', node => node.textContent), 'Exporting and uploading privately');
   exportProgress = { phase: 'Uploading privately to YouTube…', fraction: .62 };
   await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Uploading privately to YouTube…' &&
     document.querySelector('#progressPercent').textContent === '62%');
   releaseUpload();
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Test upload interrupted.') &&
+    !document.querySelector('#export').disabled);
+  assert.equal(await page.$eval('#uploadPrivate', node => node.disabled), false);
+  await page.click('#uploadPrivate');
+  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Creating the title, description, and thumbnail…');
+  releaseUpload();
   await page.waitForFunction(() => document.querySelector('#status').textContent === 'Uploaded privately · Private upload test');
   assert.equal(await page.$eval('#progressOverlay', node => node.hidden), true);
-  assert.equal(uploadRequests.length, 1);
+  assert.equal(uploadRequests.length, 2);
+  assert.deepEqual(uploadRequests[0], uploadRequests[1]);
   assert.equal(uploadRequests[0].cuts.length, 3);
 
-  const seekFrame = frame => page.$eval('#scrubber', (node, frame) => {
-    node.value = frame;
-    node.dispatchEvent(new Event('input'));
-  }, frame);
   await seekFrame(15);
-  await page.click('#markOut');
+  await menuAction('markOut');
   await seekFrame(17);
-  await page.click('#markIn');
-  await page.click('#addCut');
+  await menuAction('markIn');
+  await menuAction('addCut');
   assert.equal(await page.$$eval('.range.cut', items => items.length), 4);
   assert.equal(await page.$eval('#cutCount', node => node.textContent), '4 applied');
   await page.$eval('#captions', node => { node.checked = false; });
@@ -453,11 +537,11 @@ try {
   const captionFolder = join(temp, 'caption render');
   await mkdir(captionFolder);
   const black = join(captionFolder, 'black.mp4');
-  const blackSource = spawnSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=320x180:r=10:d=3',
+  const blackSource = spawnSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=320x180:r=10:d=12',
     '-c:v', 'libx264', black], { windowsHide: true, encoding: 'utf8' });
   assert.equal(blackSource.status, 0, blackSource.stderr);
   const captioned = await render({ video: black, fps: 10, frames: 30, width: 320, height: 180, tracks: [] },
-    captionFolder, [{ start: 5, end: 15 }], { x: 0, y: 0, width: 320, height: 180 },
+    captionFolder, retained([{ start: 5, end: 15 }], 30), { x: 0, y: 0, width: 320, height: 180 },
     [{ start: 2, end: 2.8, text: 'Player subtitle' }]);
   assert.match(await readFile(join(captionFolder, 'captions.srt'), 'utf8'), /00:00:01,000 --> 00:00:01,800/);
   const frameBrightness = time => {
@@ -485,19 +569,24 @@ try {
   assert.equal(await page.$$eval('.range.cut', items => items.length), 5);
   assert.equal(await page.$$eval('.proposal', items => items.length), 0);
   await page.click('#next');
-  await page.click('#markIn');
+  await menuAction('markIn');
   await page.$eval('#zoom', node => { node.value = '10'; node.dispatchEvent(new Event('input')); });
   await page.click('#resetTimeline');
   assert.equal(await page.$$eval('.range', items => items.length), 0);
   assert.match(await page.$eval('#frame', node => node.textContent), /^Frame 1 /);
   assert.equal(await page.$eval('#zoom', node => node.value), '1');
   assert.equal(await page.$eval('#width', node => Number(node.value)), width - 32);
-  await page.click('#undo');
+  await menuAction('undo');
   assert.equal(await page.$$eval('.range.cut', items => items.length), 5);
-  await page.click('#finish');
+  failReview = true;
+  await page.click('#reviewAI');
+  await page.waitForFunction(() => document.querySelector('#status').textContent === 'Test review error.' &&
+    !document.querySelector('#export').disabled);
+  assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
+  await page.click('#reviewAI');
   await page.waitForFunction(() => document.querySelector('#status').textContent === 'No cuts were proposed.');
-  assert.equal(await page.$eval('#finish', node => node.textContent), 'Finish & upload privately');
-  assert.equal(uploadRequests.length, 1);
+  assert.equal(await page.$eval('#uploadPrivate', node => node.textContent), 'Upload privately');
+  assert.equal(uploadRequests.length, 2);
 
   const musicFile = join(temp, 'Background test.wav');
   const generated = spawnSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=1900:duration=0.25', musicFile],
@@ -536,6 +625,25 @@ try {
     !document.querySelector('#saveSettings').disabled);
   await page.click('#saveSettings');
   await page.waitForFunction(() => !document.querySelector('#settingsDialog').open);
+
+  await page.evaluate(encoded => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'Preview jumps.mp4', { type: 'video/mp4' }));
+    document.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+  }, (await readFile(black)).toString('base64'));
+  await page.waitForFunction(() => document.querySelector('#projectName').textContent === 'Preview jumps.mp4' &&
+    document.querySelector('#video').readyState >= 2 && !document.querySelector('#forwardFive').disabled);
+  const previewFrame = () => page.$eval('#scrubber', node => Number(node.value));
+  await seekFrame(15);
+  await page.click('#forwardFive');
+  assert.equal(await previewFrame(), 65);
+  await page.click('#backFive');
+  assert.equal(await previewFrame(), 15);
+  await page.click('#backFive');
+  assert.equal(await previewFrame(), 0);
+  await seekFrame(100);
+  await page.click('#forwardFive');
+  assert.equal(await previewFrame(), 119);
 
   const auth = new Accounts(join(temp, 'vault'));
   await auth.load();

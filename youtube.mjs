@@ -82,7 +82,9 @@ export async function uploadPrivate(token, job, progress) {
           if (++recoveries > 4) throw await failure(response, 'YouTube upload interrupted');
           await wait(750 * 2 ** recoveries);
         } else if ([404, 410].includes(response.status)) {
-          throw new Error('The upload session expired. Check YouTube Studio for this video before starting a new upload.');
+          delete job.session;
+          delete job.position;
+          throw new Error('The upload session expired. Check YouTube Studio before clicking Upload privately again.');
         } else throw await failure(response, 'YouTube upload failed');
       }
     } finally { await file.close(); }

@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { Accounts, chat, chatText, openBrowser, powershell } from './accounts.mjs';
-import { setup, prepare, prepareMusic, makeSamples, analyze, transcribe, ranges, retained, protect, cropRect, render, thumbnail, savedReview, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
+import { setup, prepare, prepareMusic, makeSamples, analyze, transcribe, ranges, retained, protect, cropRect, render, renderSequence, thumbnail, savedReview, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
 import { uploadPrivate } from './youtube.mjs';
 import { createCustomSetting, updateCustomSettings, customGuidance, edgeProtection } from './custom-settings.mjs';
 
@@ -368,13 +368,13 @@ async function finish(input) {
   const youtubeGuidance = customGuidance(customSettings, 'youtube');
   const music = project.music && musicVolume > 0 ? { ...project.music, volume: musicVolume } : null;
   const cuts = ranges(input.cuts, project.frames);
-  const keep = retained(cuts, project.frames);
+  const keep = renderSequence(cuts, project.frames, input.clips);
   cropRect(input.crop, project);
   const account = accounts.status();
-  const settings = JSON.stringify([project.key, cuts, input.crop, track, model, !!input.captions, volume,
+  const settings = JSON.stringify([project.key, keep, input.crop, track, model, !!input.captions, volume,
     input.captions ? [input.effort || '', captionGuidance, input.microphone === true, account.connected, account.activeAccount] : '',
     music?.key, music?.volume]);
-  if (input.upload && !accounts.status().youtube) throw new Error('Connect YouTube before finishing.');
+  if (input.upload && !account.youtube) throw new Error('Connect YouTube to upload privately.');
   if (job?.settings !== settings) {
     const folder = await mkdtemp(join(project.folder, 'render-'));
     job = { settings, folder };
@@ -395,7 +395,7 @@ async function finish(input) {
       job.subtitleNote = subtitles.length ? 'English subtitles included' :
         result.note || 'No player subtitles fall within the retained footage.';
     }
-    const file = await render(project, job.folder, cuts, input.crop, subtitles, volume, music, exportStep);
+    const file = await render(project, job.folder, keep, input.crop, subtitles, volume, music, exportStep);
     exportStep('Saving the finished MP4…');
     const exports = process.env.VIDEO_EDITOR_EXPORTS || join(root, 'Exports');
     await mkdir(exports, { recursive: true });
@@ -429,7 +429,7 @@ Lead the description with two specific viewer-facing lines about what the video 
 Apply these custom YouTube settings: ${JSON.stringify(youtubeGuidance)}
 ${voice ? 'Creator voice profile:\n' + voice : ''}
 `, [{ role: 'user', content: [
-      { type: 'input_text', text: 'Creator edit conversation: ' + JSON.stringify(editConversation) + '\nRetained source frame ranges: ' + JSON.stringify(keep) },
+      { type: 'input_text', text: 'Creator edit conversation: ' + JSON.stringify(editConversation) + '\nRetained source frame ranges in playback order: ' + JSON.stringify(keep) },
       ...evidence(kept, keptSpeech)
     ] }], input.effort);
     job.title = Array.from(String(packageInfo.title || '').replace(/[<>\r\n]/g, '').trim()).slice(0, 100).join('');
@@ -590,6 +590,7 @@ const server = createServer(async (req, res) => {
     const assets = {
       '/': ['index.html', 'text/html; charset=utf-8'],
       '/editor.js': ['editor.js', 'text/javascript; charset=utf-8'],
+      '/timeline.mjs': ['timeline.mjs', 'text/javascript; charset=utf-8'],
       '/style.css': ['style.css', 'text/css; charset=utf-8']
     };
     if (!assets[path]) { res.writeHead(404).end(); return; }

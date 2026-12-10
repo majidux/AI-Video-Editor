@@ -6,6 +6,7 @@ import { basename, extname, join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { createInterface } from 'node:readline';
+import { visibleRanges } from './timeline.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 export const setup = resolve(process.env.VIDEO_EDITOR_TOOLS || join(root, '..', 'AI Video Editor'));
@@ -101,17 +102,27 @@ export function ranges(items, length) {
 }
 
 export function retained(cuts, frames) {
-  const result = [];
-  let start = 0;
-  for (const cut of ranges(cuts, frames)) {
-    if (cut.start > start) result.push({ start, end: cut.start });
-    start = cut.end;
-  }
-  if (start < frames) result.push({ start, end: frames });
+  const result = visibleRanges(0, frames, ranges(cuts, frames));
   if (!result.length) throw new Error('Keep at least one frame in the edit.');
   return result;
 }
 
+export function renderSequence(cuts, frames, clips) {
+  if (clips === undefined) return retained(cuts, frames);
+  if (!Array.isArray(clips)) throw new Error('Invalid timeline clips.');
+  let originalEnd = 0;
+  for (const clip of clips) {
+    if (!clip || typeof clip.original !== 'boolean' || !Number.isInteger(clip.start) ||
+      !Number.isInteger(clip.end) || clip.start < 0 || clip.end > frames || clip.start >= clip.end ||
+      (clip.original && clip.start !== originalEnd)) throw new Error('Invalid timeline clip.');
+    if (clip.original) originalEnd = clip.end;
+  }
+  if (originalEnd !== frames) throw new Error('The original timeline is incomplete.');
+  const sequence = clips.flatMap(({ start, end, original }) =>
+    original ? visibleRanges(start, end, cuts) : [{ start, end }]);
+  if (!sequence.length) throw new Error('Keep at least one frame in the edit.');
+  return sequence;
+}
 export function protect(cut, speech, fps, buffer = 2) {
   return !speech.some(part => cut.end > Math.floor((part.start - buffer) * fps) && cut.start < Math.ceil((part.end + buffer) * fps));
 }
@@ -254,8 +265,7 @@ export async function prepareMusic(source, destination) {
   await ff(['-i', source, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000', ...audio, destination]);
 }
 
-export async function render(project, folder, cuts, crop, subtitles = [], volume = 100, music = null, progress = () => {}) {
-  const keep = retained(cuts, project.frames);
+export async function render(project, folder, keep, crop, subtitles = [], volume = 100, music = null, progress = () => {}) {
   const keptFrames = keep.reduce((count, range) => count + range.end - range.start, 0);
   const totalDuration = keptFrames / project.fps;
   const cropFilter = cropRect(crop, project);

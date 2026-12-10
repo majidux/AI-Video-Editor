@@ -70,15 +70,19 @@ h3 { font-size: 18px; }
 .drop { width: min(390px, 83%); min-height: min(220px, 95%); display: grid; justify-items: center; align-content: center; gap: 11px; border: 1px dashed #495a70; background: #111822; color: var(--muted); white-space: normal; }
 .drop strong { font-size: 19px; color: var(--text); }
 .uploadIcon, .gateIcon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; color: var(--accent); background: #1d3836; font-size: 25px; }
-.picture { position: absolute; overflow: hidden; background: black; }
+.picture { position: absolute; overflow: hidden; background: black; cursor: pointer; }
 .picture video { position: absolute; width: 100%; height: 100%; left: 0; top: 0; }
 .subtitlePreview { position: absolute; bottom: 8%; left: 7%; right: 7%; text-align: center; color: white; font-size: clamp(12px, 2vw, 22px); font-weight: 600; text-shadow: 0 1px 3px black, 0 0 4px black; pointer-events: none; }
 .picture.cropping { cursor: crosshair; touch-action: none; }
 #cropMask { position: absolute; pointer-events: none; outline: 2px solid var(--accent); box-shadow: 0 0 0 100vmax #07090caa; }
-.transport { padding: 8px 13px; min-height: 48px; }
+.transport { padding: 8px 13px; min-height: 48px; container-type: inline-size; flex-wrap: wrap; }
 .transport output, #frame { flex: 1; font-variant-numeric: tabular-nums; }
 #frame { text-align: right; }
 .transportActions button { width: 40px; }
+.transportActions .timeJump { padding-inline: 5px; }
+@container (max-width: 370px) {
+  .transportActions { width: 100%; order: 1; justify-content: center; }
+}
 #play { color: var(--accent); }
 .volume { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
 .volume input { width: 64px; }
@@ -145,6 +149,7 @@ textarea { padding: 9px; resize: vertical; width: 100%; }
 .lane { position: relative; flex: 1; min-height: 67px; margin: 5px 0; background: #192437; }
 .lane.ready { background: #24465b; }
 .filmstrip { position: absolute; inset: 0; display: flex; overflow: hidden; opacity: .62; pointer-events: none; }
+.filmstrip > div { display: flex; flex: none; }
 .filmstrip img { flex: 1; width: 0; object-fit: cover; }
 #laneName { position: absolute; left: 8px; bottom: 5px; color: #e4edf7; font-size: 12px; text-shadow: 0 1px 5px black; }
 .overlays { position: absolute; inset: 37px 0 4px; pointer-events: none; overflow: hidden; }
@@ -152,6 +157,11 @@ textarea { padding: 9px; resize: vertical; width: 100%; }
 .range.cut { color: #ff8296; background: #992a48bb; }
 .range.proposalRange { color: #ffcb73; background: #ed931f77; }
 .range.selection { color: var(--accent); background: #2cd5ad33; }
+.range.pasted { color: #a7b0ff; background: #6565bd66; }
+.timelineMenu { position: fixed; z-index: 15; min-width: 154px; max-height: calc(100dvh - 8px); overflow: auto; padding: 4px; background: var(--panel); border: 1px solid #455268; border-radius: 7px; box-shadow: 0 6px 24px #0008; }
+.timelineMenu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 10px; }
+.timelineMenu button:hover:enabled, .timelineMenu button:focus-visible { background: #303e54; }
+.timelineMenu hr { border: 0; border-top: 1px solid var(--edge); margin: 3px 4px; }
 .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #ff617c; pointer-events: none; }
 .playhead::before { content: ''; position: absolute; left: -5px; width: 12px; height: 9px; background: inherit; clip-path: polygon(0 0,100% 0,100% 48%,50% 100%,0 48%); }
 .statusBar { padding: 7px 13px; border-top: 1px solid var(--edge); min-height: 35px; gap: 15px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }

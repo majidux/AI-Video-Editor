@@ -15,7 +15,8 @@
       <button id="openSettings" class="quiet">Settings</button>
       <button id="open" class="quiet">Open video</button>
       <button id="export" class="quiet" disabled>Export MP4</button>
-      <button id="finish" class="primary" disabled>Finish &amp; upload privately</button>
+      <button id="reviewAI" class="primary">Review AI cuts</button>
+      <button id="uploadPrivate" class="quiet">Upload privately</button>
     </div>
   </header>
   <main id="workspace">
@@ -51,9 +52,11 @@
       <div class="transport">
         <output id="time">00:00:00.000</output>
         <div class="transportActions">
+          <button id="backFive" class="timeJump" title="Back 5 seconds" aria-label="Back 5 seconds" disabled>−5s</button>
           <button id="prev" title="Previous frame (Left arrow)" aria-label="Previous frame" disabled>◀|</button>
           <button id="play" title="Play or pause (Space)" aria-label="Play" disabled>▶</button>
           <button id="next" title="Next frame (Right arrow)" aria-label="Next frame" disabled>|▶</button>
+          <button id="forwardFive" class="timeJump" title="Forward 5 seconds" aria-label="Forward 5 seconds" disabled>+5s</button>
         </div>
         <span id="frame" class="muted">Frame —</span>
       </div>
@@ -122,18 +125,14 @@
       <div class="sectionBar">
         <h2>Timeline</h2><span id="cutCount" class="muted" hidden></span>
         <div class="timelineActions">
-          <button id="markIn" title="Set cut start (I)" disabled>Mark in</button>
-          <button id="markOut" title="Set cut end (O)" disabled>Mark out</button>
-          <button id="addCut" class="accent" disabled>Add cut</button>
-          <button id="undo" disabled>Undo cut</button>
-          <button id="resetTimeline" title="Clear cuts and markers and reset the playhead and zoom" disabled>Reset timeline</button>
+          <button id="resetTimeline" title="Clear cuts, pasted clips, and markers, and reset the playhead and zoom" disabled>Reset timeline</button>
         </div>
         <label class="zoom">Zoom <input id="zoom" type="range" min="1" max="30" value="1" aria-label="Timeline zoom"></label>
       </div>
       <div class="tracks">
         <div class="trackLabels"><div>Source</div><div>Video 1</div></div>
         <div id="timelineScroll" class="timelineScroll">
-          <div id="sheet" class="sheet">
+          <div id="sheet" class="sheet" tabindex="0" aria-label="Video timeline. Right-click or press Shift+F10 for editing commands.">
             <div id="ruler" class="ruler"></div>
             <div id="lane" class="lane">
               <div id="filmstrip" class="filmstrip"></div>
@@ -148,6 +147,17 @@
       <div class="statusBar"><span id="status" role="status"></span><span id="subtitleStatus" role="status"></span><a id="studio" target="_blank" rel="noopener" hidden>Open in YouTube Studio ↗</a></div>
     </section>
   </main>
+  <div id="timelineMenu" class="timelineMenu" role="group" aria-label="Timeline editing" hidden>
+    <button id="markIn" type="button" title="Mark the first frame (I)" disabled>Mark in</button>
+    <button id="markOut" type="button" title="Mark the last frame (O)" disabled>Mark out</button>
+    <hr>
+    <button id="copyRange" type="button" disabled>Copy</button>
+    <button id="cutRange" type="button" disabled>Cut</button>
+    <button id="pasteRange" type="button" disabled>Paste</button>
+    <button id="addCut" type="button" disabled>Add cut</button>
+    <hr>
+    <button id="undo" type="button" disabled>Undo cut</button>
+  </div>
   <dialog id="settingsDialog" aria-labelledby="settingsTitle">
     <form id="settingsForm">
       <header class="sectionBar"><h2 id="settingsTitle">Settings</h2><button id="saveSettings" class="primary" type="submit">Done</button></header>
