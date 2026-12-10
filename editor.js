@@ -262,8 +262,8 @@ function seek(frame, pause = true) {
   showCursor();
 }
 
-function stepPreview(frames) {
-  seek(Math.min(cursor + frames, durationFrames - 1));
+function stepPreview(frames, pause = true) {
+  seek(Math.min(cursor + frames, durationFrames - 1), pause);
 }
 
 function nextPlayable(frame) {
@@ -790,8 +790,8 @@ $('open').onclick = browse;
 $('drop').onclick = browse;
 $('prev').onclick = () => stepPreview(-1);
 $('next').onclick = () => stepPreview(1);
-$('backFive').onclick = () => stepPreview(-Math.round(5 * project.fps));
-$('forwardFive').onclick = () => stepPreview(Math.round(5 * project.fps));
+$('backFive').onclick = () => stepPreview(-Math.round(5 * project.fps), false);
+$('forwardFive').onclick = () => stepPreview(Math.round(5 * project.fps), false);
 $('play').onclick = togglePlay;
 $('cropToggle').onclick = () => toggleCrop(!cuttingCrop);
 $('cropDone').onclick = () => toggleCrop(false);
@@ -799,7 +799,7 @@ $('cropReset').onclick = resetCrop;
 $('zoom').oninput = ruler;
 $('scrubber').oninput = event => seek(Number(event.target.value));
 function setMarker(isStart) {
-  const frame = Math.min(menuFrame ?? cursor, durationFrames - 1);
+  const frame = Math.min(cursor, durationFrames - 1);
   if (isStart) markIn = frame;
   else markOut = frame;
   status(markedCut() ? 'Range marked. Choose Copy, Cut, or Add cut.' :

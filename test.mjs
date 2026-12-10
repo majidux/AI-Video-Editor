@@ -205,22 +205,27 @@ try {
     await page.click('#' + id);
     await page.waitForSelector('#timelineMenu', { hidden: true });
   };
+  const openingLane = await (await page.$('#lane')).boundingBox();
+  const openMenuAtStart = async () => {
+    await page.mouse.click(openingLane.x + openingLane.width / (count * 2), openingLane.y + openingLane.height / 2, { button: 'right' });
+    await page.waitForSelector('#timelineMenu', { visible: true });
+  };
   await seekFrame(9);
-  await menuAction('markOut');
+  await openMenuAtStart();
+  await page.click('#markOut');
   assert.equal(await page.$eval('#copyRange', node => node.disabled), true);
   await seekFrame(5);
-  await menuAction('markIn');
+  await openMenuAtStart();
+  await page.click('#markIn');
   assert.equal(await page.$eval('#copyRange', node => node.disabled), false);
   await menuAction('copyRange');
   await seekFrame(9);
-  const openingLane = await (await page.$('#lane')).boundingBox();
   await page.waitForFunction(fps => {
     const video = document.querySelector('#video');
     return !video.seeking && Math.floor(video.currentTime * fps) === 9;
   }, {}, fps);
   const timeBeforeMenu = await page.$eval('#video', node => node.currentTime);
-  await page.mouse.click(openingLane.x + openingLane.width / (count * 2), openingLane.y + openingLane.height / 2, { button: 'right' });
-  await page.waitForSelector('#timelineMenu', { visible: true });
+  await openMenuAtStart();
   assert.equal(await page.$eval('#scrubber', node => Number(node.value)), 9);
   assert.equal(await page.$eval('#video', node => node.currentTime), timeBeforeMenu);
   await page.click('#pasteRange');
@@ -644,6 +649,21 @@ try {
   await seekFrame(100);
   await page.click('#forwardFive');
   assert.equal(await previewFrame(), 119);
+  assert.equal(await page.$eval('#video', node => node.paused), true);
+  await seekFrame(15);
+  await page.click('#play');
+  await page.waitForFunction(() => !document.querySelector('#video').paused);
+  await page.click('#forwardFive');
+  await page.waitForFunction(() => {
+    const video = document.querySelector('#video');
+    return !video.paused && !video.seeking && video.currentTime >= 6.5;
+  });
+  await page.click('#backFive');
+  await page.waitForFunction(() => {
+    const video = document.querySelector('#video');
+    return !video.paused && !video.seeking && video.currentTime < 4;
+  });
+  await page.click('#play');
 
   const auth = new Accounts(join(temp, 'vault'));
   await auth.load();
