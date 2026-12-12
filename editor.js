@@ -247,8 +247,12 @@ function showSubtitle() {
 }
 
 function setSavedSubtitlePreview() {
-  subtitleCues = $('captions').checked && $('track').value === '0' && !$('microphone').checked
+  const captionsOn = $('captions').checked;
+  const hasMic = $('microphone').checked;
+  subtitleCues = captionsOn && $('track').value === '0' && !hasMic
     ? project.savedSubtitles || [] : [];
+  $('subtitleStatus').textContent = captionsOn && !hasMic && !subtitleCues.length
+    ? project.subtitleSourceNote || '' : '';
   showSubtitle();
 }
 
@@ -425,7 +429,7 @@ function installed(info) {
   setVolume();
   setMusic(null);
   $('track').replaceChildren(...(info.tracks.length ? info.tracks : ['No audio']).map((name, index) => new Option(name, index)));
-  const mic = info.microphoneTracks?.[0];
+  const mic = info.microphoneTracks?.[0] ?? (defaults?.obsMic && info.obsTrackTwo ? 1 : undefined);
   const speechTrack = info.tracks.findIndex(name => /speech|voice/i.test(name));
   $('track').value = mic ?? Math.max(0, speechTrack);
   $('microphone').checked = mic !== undefined;
@@ -610,6 +614,9 @@ function restoreSettings(settings) {
   savedModel = { model: settings.model, effort: settings.effort };
   $('speechBuffer').value = settings.speechBuffer;
   $('captions').checked = settings.captions;
+  $('obsMic').checked = !!settings.obsMic;
+  $('captionColor').value = settings.captionColor ?? '#ffffff';
+  $('subtitlePreview').style.color = $('captionColor').value;
   $('volume').value = settings.volume;
   $('settingsVolume').value = settings.volume;
   $('musicVolume').value = settings.musicVolume;
@@ -725,7 +732,14 @@ $('openSettings').onclick = () => {
   $('settingsDialog').showModal();
 };
 $('track').onchange = () => {
-  $('microphone').checked = project?.microphoneTracks?.includes(Number($('track').value)) ?? false;
+  const track = Number($('track').value);
+  $('microphone').checked = !!(project?.microphoneTracks?.includes(track) ||
+    (track === 1 && project?.obsTrackTwo && $('obsMic').checked));
+};
+$('obsMic').onchange = () => {
+  if (!project?.obsTrackTwo) return;
+  if ($('obsMic').checked) $('track').value = '1';
+  $('track').onchange();
 };
 $('settingsDialog').oncancel = event => {
   event.preventDefault();
@@ -740,11 +754,14 @@ $('settingsForm').onsubmit = event => {
         setting.type === 'checkbox' ? control.checked : setting.type === 'slider' ? Number(control.value) : control.value]));
       defaults = await post('settings', {
         speechBuffer: Number($('speechBuffer').value), captions: $('captions').checked,
+        captionColor: $('captionColor').value,
+        obsMic: $('obsMic').checked,
         volume: Number($('settingsVolume').value), musicVolume: Number($('musicVolume').value),
         customValues, removedCustomIds: [...removedCustomIds]
       });
       if (initialReviewSettings !== reviewSettingsKey()) resetCutReview();
       if (project && initialSubtitleSettings !== subtitleSettingsKey()) setSavedSubtitlePreview();
+      $('subtitlePreview').style.color = defaults.captionColor;
       $('volume').value = defaults.volume;
       setVolume();
       $('settingsDialog').close();

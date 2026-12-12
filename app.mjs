@@ -35,7 +35,7 @@ const rules = await readFile(join(setup, 'AGENTS.md'), 'utf8');
 const voice = await readFile(join(process.env.USERPROFILE || '', '.codex', 'youtube', 'voice.md'), 'utf8').catch(() => '');
 const preferences = `The creator's video editing settings follow. Obey them unless the creator explicitly overrides a setting.\n${rules}`;
 const modelDefault = process.env.VIDEO_EDITOR_MODEL || 'gpt-6.2-sol';
-const defaultSettings = { speechBuffer: 2, captions: true, model: modelDefault, effort: 'low', volume: 100, musicVolume: 20, customSettings: [] };
+const defaultSettings = { speechBuffer: 2, captions: true, captionColor: '#ffffff', obsMic: false, model: modelDefault, effort: 'low', volume: 100, musicVolume: 20, customSettings: [] };
 const editorSettings = () => ({ ...defaultSettings, ...accounts.data.editorSettings });
 let project, busy = '', job, conversation = [], editConversation = [];
 const planLimits = new Set();
@@ -109,7 +109,7 @@ async function load(file, name, folder) {
   if (previous) await rm(previous.folder, { recursive: true, force: true }).catch(() => {});
   const { video, folder: _, reviewedCuts: __, reviewedSubtitles: ___, ...info } = project;
   return { ...info, microphoneTracks: project.tracks.flatMap((name, index) => isMicrophoneTrack(name) ? [index] : []),
-    savedSubtitles: reviewedSubtitles };
+    savedSubtitles: reviewedSubtitles, subtitleSourceNote: subtitleSourceNote() };
 }
 
 function chooseFile() {
@@ -143,9 +143,15 @@ function bounded(value, max, label, integer = true) {
 async function saveSettings(input) {
   const previous = editorSettings();
   const effort = input.effort ?? previous.effort;
+  const captionColor = input.captionColor ?? previous.captionColor;
+  if (typeof captionColor !== 'string' || !/^#[\da-f]{6}$/i.test(captionColor)) {
+    throw new Error('Choose a valid subtitle color.');
+  }
   accounts.data.editorSettings = {
     speechBuffer: bounded(input.speechBuffer ?? previous.speechBuffer, 60, 'Speech buffer', false),
     captions: typeof input.captions === 'boolean' ? input.captions : previous.captions,
+    captionColor: captionColor.toLowerCase(),
+    obsMic: typeof input.obsMic === 'boolean' ? input.obsMic : previous.obsMic,
     model: requestedModel(input.model ?? previous.model),
     effort: ['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? effort : '',
     volume: bounded(input.volume ?? previous.volume, 100, 'Original audio volume'),
@@ -186,9 +192,16 @@ async function infer(request, ...args) {
 async function ask(input) {
   const question = typeof input.question === 'string' ? input.question.trim().slice(0, 12000) : '';
   if (!question) throw new Error('Enter a question first.');
+  const command = /^\/addsetting(?=\s|$)/.exec(question);
+  const settingRequest = command ? question.slice(command[0].length).trim() : null;
   busy = 'ChatGPT is replying…';
   const client = accounts.active()?.client;
   const token = await accounts.token('openai');
+  if (settingRequest === '') {
+    const answer = 'Describe the setting after /addsetting. For example, /addsetting Add a slider to protect the first 10 seconds from AI cuts.';
+    await remember(client, question, answer);
+    return { answer, editRequested: false };
+  }
   const settings = editorSettings().customSettings;
   const context = project && input.key === project.key
     ? 'Current project details: ' + JSON.stringify({
@@ -199,12 +212,12 @@ async function ask(input) {
     : 'No video is open.';
   const text = await infer(chatText, token, requestedModel(input.model),
     `You are the assistant inside a Windows video editor. Reply directly in the user's language. Use the supplied project details when relevant. This request never changes the timeline or uploads anything. You have project details here, without the source footage.
-Return JSON with "answer" (the message to show) and "editRequested" (a boolean). Set "editRequested" to true only if the user explicitly asks you to cut or trim their open video. For those requests, tell them to use Review AI cuts. For questions, manual editing instructions, chat, or upload-only requests, set it to false and answer directly.
-Also return "customSetting": null or one setting definition. Create a setting only for a clear request to add a persistent control or follow a rule on future edits, never for a hypothetical or a one-time edit. Use editRequested=false for setting creation. The setting must fit one supported target: cuts (AI cut-review guidance), subtitles (style of translated English subtitles), youtube (style of YouTube title, description, or thumbnail), opening (exact time to keep at the start), or ending (exact time to keep at the end). Explain unavailable operations instead of inventing a setting for them. The editor cannot separate music or vocals or execute generated code.
+Return JSON with "answer" (the message to show) and "editRequested" (a boolean).
+${settingRequest === null ? `Set "editRequested" to true only if the user explicitly asks you to cut or trim their open video. Tell them to use Review AI cuts. For questions, manual editing instructions, chat, or upload-only requests, set it to false and answer directly. If they ask to create a persistent setting, tell them to start their message with /addsetting and set editRequested=false. Do not return customSetting or claim a setting was created.` : `The /addsetting command was used. Set editRequested=false and return "customSetting": null or one setting definition for the description in the latest message. The setting must fit one supported target: cuts (AI cut-review guidance), subtitles (style of translated English subtitles), youtube (style of YouTube title, description, or thumbnail), opening (exact time to keep at the start), or ending (exact time to keep at the end). Explain unavailable operations instead of inventing a setting for them. The editor cannot separate music or vocals or execute generated code.
 Return a definition as {name,description,target,type,value,request}. The request field must quote the user's explicit request verbatim from their latest message, in their original language. Use checkbox with a boolean, slider with numeric min,max,step,value and unit, or dropdown with 2–8 string options and a matching value. Slider values must align with the step starting at min. For opening or ending use a slider in seconds. Use a short name and a description that explains how the selected value changes the operation. For a creation request, let the app confirm the save.
-Existing custom settings: ${JSON.stringify(settings.map(({ name, target }) => ({ name, target })))}
+Existing custom settings: ${JSON.stringify(settings.map(({ name, target }) => ({ name, target })))}`}
 ${context}`,
-    [...conversation, { role: 'user', content: question }], input.effort);
+    [...conversation, { role: 'user', content: settingRequest ?? question }], input.effort);
   let answer = text;
   let editRequested = false;
   let customSetting;
@@ -213,17 +226,15 @@ ${context}`,
     result = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
     if (typeof result?.answer === 'string' && result.answer.trim()) {
       answer = result.answer;
-      editRequested = Boolean(project && input.key === project.key && result.editRequested === true);
+      editRequested = settingRequest === null && Boolean(project && input.key === project.key && result.editRequested === true);
     }
   } catch {
     // Display a plain-text answer if the model skips the JSON format.
   }
-  if (result?.customSetting) {
-    editRequested = false;
+  if (settingRequest !== null && result?.customSetting) {
     try {
       const request = result.customSetting.request;
-      if (typeof request !== 'string' || request.trim().length < 8 || !question.includes(request.trim()) ||
-          /^(what if|how (?:would|could|can|do)|is it possible|can the app)\b/i.test(question)) {
+      if (typeof request !== 'string' || request.trim().length < 8 || !settingRequest.includes(request.trim())) {
         throw new Error('To create a custom setting, ask directly for the control you want to add.');
       }
       const currentSettings = editorSettings();
@@ -326,18 +337,25 @@ For explicitly requested cuts of spoken material, explain that the material cont
   return { answer, cuts: remainingCuts(suggestions, protectedEdges, project.frames) };
 }
 
+function subtitleSourceNote() {
+  if (!project.tracks.length) return 'This video has no audio for subtitles.';
+  if (project.tracks.length === 1) {
+    return 'This video has one audio track. Player subtitles need a separate microphone track if that audio includes the game.';
+  }
+  return 'Player subtitles need a separate microphone track. Select and confirm that track in Settings.';
+}
+
 async function playerSubtitles(input) {
   const { track, model } = current(input);
-  if (!project.tracks.length) return { cues: [], note: 'This video has no audio for subtitles.' };
   const dedicatedMic = input.microphone ?? isMicrophoneTrack(project.tracks[track]);
   if (!dedicatedMic && track === 0 && project.reviewedSubtitles.length) return { cues: project.reviewedSubtitles };
-  if (!dedicatedMic) return { cues: [], note: 'Player subtitles need a separate microphone track. If the video has one, select and confirm it in Settings.' };
+  if (!project.tracks.length || !dedicatedMic) return { cues: [], note: subtitleSourceNote() };
   const account = accounts.status();
   if (!account.connected) return { cues: [], note: 'Sign in to ChatGPT to translate microphone speech.' };
   const guidance = customGuidance(editorSettings().customSettings, 'subtitles');
   const key = JSON.stringify([track, model, input.effort, guidance, account.activeAccount]);
   if (project.subtitleCache?.key === key) return project.subtitleCache.result;
-  const { segments } = await transcribe(project, track, exportStep);
+  const { segments } = await transcribe(project, track, exportStep, 'subtitles');
   const cues = [];
   if (segments.length) {
     const phase = 'Translating microphone speech into English subtitles…';
@@ -362,8 +380,9 @@ async function finish(input) {
   const { track, model } = current(input);
   const volume = input.volume ?? 100;
   if (!Number.isInteger(volume) || volume < 0 || volume > 100) throw new Error('Volume must be between 0 and 100%.');
-  const musicVolume = bounded(input.musicVolume ?? editorSettings().musicVolume, 100, 'Music volume');
-  const customSettings = editorSettings().customSettings;
+  const saved = editorSettings();
+  const musicVolume = bounded(input.musicVolume ?? saved.musicVolume, 100, 'Music volume');
+  const { captionColor, customSettings } = saved;
   const captionGuidance = customGuidance(customSettings, 'subtitles');
   const youtubeGuidance = customGuidance(customSettings, 'youtube');
   const music = project.music && musicVolume > 0 ? { ...project.music, volume: musicVolume } : null;
@@ -372,7 +391,7 @@ async function finish(input) {
   cropRect(input.crop, project);
   const account = accounts.status();
   const settings = JSON.stringify([project.key, keep, input.crop, track, model, !!input.captions, volume,
-    input.captions ? [input.effort || '', captionGuidance, input.microphone === true, account.connected, account.activeAccount] : '',
+    input.captions ? [input.effort || '', captionGuidance, captionColor, input.microphone === true, account.connected, account.activeAccount] : '',
     music?.key, music?.volume]);
   if (input.upload && !account.youtube) throw new Error('Connect YouTube to upload privately.');
   if (job?.settings !== settings) {
@@ -395,7 +414,7 @@ async function finish(input) {
       job.subtitleNote = subtitles.length ? 'English subtitles included' :
         result.note || 'No player subtitles fall within the retained footage.';
     }
-    const file = await render(project, job.folder, keep, input.crop, subtitles, volume, music, exportStep);
+    const file = await render(project, job.folder, keep, input.crop, subtitles, volume, music, exportStep, captionColor);
     exportStep('Saving the finished MP4…');
     const exports = process.env.VIDEO_EDITOR_EXPORTS || join(root, 'Exports');
     await mkdir(exports, { recursive: true });

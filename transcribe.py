@@ -16,8 +16,14 @@ if "--speech-only" in options:
     regions = get_speech_timestamps(samples, min_silence_duration_ms=500)
     result = {"segments": [{"start": region["start"] / 16000, "end": region["end"] / 16000} for region in regions]}
 else:
+    model_name = "small"
+    if "--subtitles" in options:
+        turbo_cache = Path(cache) / "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo" / "snapshots"
+        turbo_weights = sorted(turbo_cache.glob("*/model.bin"))
+        if turbo_weights:
+            model_name = str(turbo_weights[-1].parent)
     model = WhisperModel(
-        "small", device="cpu", compute_type="int8",
+        model_name, device="cpu", compute_type="int8",
         download_root=cache, local_files_only=True,
     )
     segments, info = model.transcribe(

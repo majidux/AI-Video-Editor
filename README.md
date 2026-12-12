@@ -2,7 +2,7 @@
 
 Open **Settings** to set the speech buffer, subtitles, original audio volume, and background music volume. The **Model** and **Effort** controls are in the AI Assistant panel. **Choose music** adds a local audio file to the current video. It loops across the edited playback and export, with the original audio still in the mix. Changing the speech buffer or speech track clears pending suggestions so you can run a fresh review.
 
-Ask in chat to add a persistent control, for example “Add a slider to keep the first 10 seconds of my videos.” The saved checkbox, slider, or dropdown appears in **Settings → Custom settings**, where you can change or remove it. Custom settings can guide cut review, protect the opening or ending, and guide subtitle and YouTube text style.
+Start a chat message with `/addsetting` to create a persistent control. For example, send `/addsetting Add a slider from 0 to 30 seconds, default to 10 seconds, and protect that part of my intro from AI cuts.` The saved checkbox, slider, or dropdown appears in **Settings → Custom settings**, where you can change or remove it. Custom settings can guide cut review, protect the opening or ending, and guide subtitle and YouTube text style.
 
 Open **AI Video Editor.exe** from this folder. The editor runs in its own Windows window using the installed WebView2 Runtime and Node.js 22+. The sign-in buttons use your Windows default browser. It finds FFmpeg, faster-whisper, and editing preferences in the neighboring **AI Video Editor** tools folder. Set `VIDEO_EDITOR_TOOLS` to that folder if you move it.
 
@@ -13,7 +13,7 @@ Open **AI Video Editor.exe** from this folder. The editor runs in its own Window
 
 The app opens one video at a time. Closing the editor window stops active work immediately and clears its working timeline and review state. Completed MP4s and thumbnails remain in **Exports**. An interrupted YouTube upload may already appear in YouTube Studio if YouTube received it before the app closed. On a mixed soundtrack, the local transcript may include game dialogue. Review the suggestions against the source before applying them.
 
-For English subtitles, select your separate microphone under **Settings → Speech track**. Confirm **Selected track is my microphone** if it is unlabeled. Click **Preview subtitles** to see translations as you play or scrub. The same subtitles are burned into the MP4 at export. When the source matches a saved player subtitle analysis, the editor can use it for an existing mixed recording. For a new mixed recording, the editor needs a separate microphone track to reliably exclude game dialogue.
+For English subtitles, select your separate microphone under **Settings → Speech track**. Confirm **Selected track is my microphone** if it is unlabeled. If you record your microphone alone on OBS Track 2, enable **Use Audio 2 for my OBS microphone** to select it automatically in compatible OBS recordings. Click **Preview subtitles** to see translations as you play or scrub. The same subtitles are burned into the MP4 at export. When the source matches a saved player subtitle analysis, the editor can use it for an existing mixed recording. For a new mixed recording, the editor needs a separate microphone track to reliably exclude game dialogue.
 
 ## Publishing the source
 

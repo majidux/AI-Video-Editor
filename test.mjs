@@ -547,17 +547,17 @@ try {
   assert.equal(blackSource.status, 0, blackSource.stderr);
   const captioned = await render({ video: black, fps: 10, frames: 30, width: 320, height: 180, tracks: [] },
     captionFolder, retained([{ start: 5, end: 15 }], 30), { x: 0, y: 0, width: 320, height: 180 },
-    [{ start: 2, end: 2.8, text: 'Player subtitle' }]);
+    [{ start: 2, end: 2.8, text: 'Player subtitle' }], 100, null, undefined, '#ff0000');
   assert.match(await readFile(join(captionFolder, 'captions.srt'), 'utf8'), /00:00:01,000 --> 00:00:01,800/);
-  const frameBrightness = time => {
+  const hasRedSubtitle = time => {
     const result = spawnSync(ffmpeg, ['-loglevel', 'error', '-ss', time, '-i', captioned, '-frames:v', '1',
-      '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], { windowsHide: true });
+      '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true });
     assert.equal(result.status, 0, result.stderr.toString());
-    assert.equal(result.stdout.length, 320 * 180);
-    return result.stdout.some(value => value > 150);
+    assert.equal(result.stdout.length, 320 * 180 * 3);
+    return result.stdout.some((value, i, rgb) => i % 3 === 0 && value > 150 && rgb[i + 1] < 60 && rgb[i + 2] < 60);
   };
-  assert.equal(frameBrightness('0.2'), false);
-  assert.equal(frameBrightness('1.2'), true);
+  assert.equal(hasRedSubtitle('0.2'), false);
+  assert.equal(hasRedSubtitle('1.2'), true);
   const meanVolume = file => {
     const result = spawnSync(ffmpeg, ['-hide_banner', '-i', file, '-vn', '-af', 'volumedetect', '-f', 'null', 'NUL'],
       { encoding: 'utf8', windowsHide: true });
@@ -603,6 +603,7 @@ try {
   await setNumber('speechBuffer', '3');
   await setNumber('settingsVolume', '0');
   await setNumber('musicVolume', '35');
+  await page.$eval('#captionColor', node => { node.value = '#ff0000'; });
   const musicPicker = await page.$('#musicFile');
   await musicPicker.uploadFile(musicFile);
   await page.waitForFunction(() => document.querySelector('#musicName').textContent === 'Background test.wav' &&
@@ -614,6 +615,8 @@ try {
   await stored.load();
   assert.equal(stored.data.editorSettings.speechBuffer, 3);
   assert.equal(stored.data.editorSettings.musicVolume, 35);
+  assert.equal(stored.data.editorSettings.captionColor, '#ff0000');
+  assert.equal(await page.$eval('#subtitlePreview', node => getComputedStyle(node).color), 'rgb(255, 0, 0)');
   assert.equal(stored.data.editorSettings.volume, 0);
   assert.equal(stored.data.editorSettings.model, 'gpt-6.2-sol');
   assert.equal(stored.data.editorSettings.effort, 'high');

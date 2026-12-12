@@ -169,7 +169,9 @@
           <label>Speech track <select id="track"><option value="0">Audio 1</option></select></label>
           <label class="check"><input id="microphone" type="checkbox" disabled> Selected track is my microphone</label>
           <p class="muted">Confirm only a separate microphone track. A game and microphone mix can contain dialogue from both.</p>
+          <label class="check"><input id="obsMic" type="checkbox"> Use Audio 2 for my OBS microphone</label>
           <label class="check"><input id="captions" type="checkbox" checked> English subtitles for non-English microphone speech</label>
+          <label>Subtitle color <input id="captionColor" type="color" value="#ffffff"></label>
         </fieldset>
         <fieldset>
           <legend>Audio</legend>
@@ -184,7 +186,7 @@
         </fieldset>
         <fieldset>
           <legend>Custom settings</legend>
-          <p id="customSettingsEmpty" class="muted">Ask in chat to add a setting for future edits.</p>
+          <p id="customSettingsEmpty" class="muted">Start a chat message with /addsetting to create a custom setting.</p>
           <div id="customSettingsList"></div>
         </fieldset>
         <p id="settingsStatus" class="muted" role="status"></p>

@@ -65,8 +65,11 @@ export async function prepare(file, folder, progress = () => {}) {
   }
   const video = join(folder, 'timeline.mp4');
   const duration = Number(source.duration) || Number(original.format.duration);
+  const audioTracks = original.streams.filter(stream => stream.codec_type === 'audio');
+  const previewAudio = audioTracks.flatMap((track, i) => track.codec_name === 'aac'
+    ? [`-c:a:${i}`, 'copy'] : [`-c:a:${i}`, 'aac', `-b:a:${i}`, '192k']);
   await ff([...progressArgs, '-i', file, '-map', `0:${source.index}`, '-map', '0:a?', '-map_chapters', '-1',
-    '-vf', filters.join(','), ...encode, ...audio, '-movflags', '+faststart', video],
+    '-vf', filters.join(','), ...encode, ...previewAudio, '-movflags', '+faststart', video],
   { onLine: ffmpegProgress(duration, progress) });
   const { streams } = await inspect(video);
   const main = streams[0];
@@ -75,7 +78,9 @@ export async function prepare(file, folder, progress = () => {}) {
   return {
     folder, video, frames, rate, fps: numerator / denominator,
     width: main.width, height: main.height,
-    tracks: original.streams.filter(stream => stream.codec_type === 'audio').map((track, i) =>
+    obsTrackTwo: audioTracks[0]?.tags?.name === 'simple_aac_recording0' &&
+      audioTracks[1]?.tags?.name === 'simple_aac_recording1',
+    tracks: audioTracks.map((track, i) =>
       [track.tags?.title, track.tags?.name, track.tags?.handler_name].find(name =>
         name && !/^(?:soundhandler|simple_aac_recording\d+)$/i.test(name)) || `Audio ${i + 1}`)
   };
@@ -265,7 +270,7 @@ export async function prepareMusic(source, destination) {
   await ff(['-i', source, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000', ...audio, destination]);
 }
 
-export async function render(project, folder, keep, crop, subtitles = [], volume = 100, music = null, progress = () => {}) {
+export async function render(project, folder, keep, crop, subtitles = [], volume = 100, music = null, progress = () => {}, captionColor = '#ffffff') {
   const keptFrames = keep.reduce((count, range) => count + range.end - range.start, 0);
   const totalDuration = keptFrames / project.fps;
   const cropFilter = cropRect(crop, project);
@@ -316,7 +321,9 @@ export async function render(project, folder, keep, crop, subtitles = [], volume
   let video = ['-c:v', 'copy'];
   if (cues.length) {
     await writeFile(join(folder, 'captions.srt'), cues.join('\n'));
-    video = ['-vf', 'subtitles=captions.srt', ...encode];
+    const rgb = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(captionColor);
+    const color = rgb ? rgb[3] + rgb[2] + rgb[1] : 'ffffff';
+    video = ['-vf', `subtitles=captions.srt:force_style='PrimaryColour=&H00${color}'`, ...encode];
   }
   const finalPhase = 'Assembling the MP4…';
   progress(finalPhase, 0);
@@ -347,20 +354,21 @@ export async function analyze(project, track, progress = () => {}, speechOnly = 
       images.push({ frame, image: `data:image/jpeg;base64,${(await readFile(output)).toString('base64')}` });
     }
   }
-  return { images, ...await transcribe(project, track, progress, speechOnly) };
+  return { images, ...await transcribe(project, track, progress, speechOnly ? 'activity' : 'transcript') };
 }
 
-export async function transcribe(project, track, progress, speechOnly = false) {
+export async function transcribe(project, track, progress, mode) {
   if (!project.tracks.length) return { language: '', segments: [] };
+  const speechOnly = mode === 'activity';
   const wav = join(project.folder, `speech-${track}.wav`);
-  const output = join(project.folder, `${speechOnly ? 'voice-activity' : 'multilingual-speech'}-${track}.json`);
+  const output = join(project.folder, `${mode}-speech-${track}.json`);
   if (!existsSync(output)) {
     progress('Extracting audio from the selected track…');
     await ff(['-i', project.video, '-map', `0:a:${track}`, '-ar', '16000', '-ac', '1', wav]);
     progress(speechOnly ? 'Detecting speech locally…' : 'Transcribing speech locally…');
     await run(join(setup, '.venv', 'Scripts', 'python.exe'), [
       join(root, 'transcribe.py'), join(setup, 'tools', 'faster-whisper'), wav, output,
-      ...(speechOnly ? ['--speech-only'] : [])
+      ...(speechOnly ? ['--speech-only'] : mode === 'subtitles' ? ['--subtitles'] : [])
     ]);
   }
   progress(speechOnly ? 'Finding gaps between speech regions…' : 'Reading the speech transcript…');
