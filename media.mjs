@@ -376,7 +376,8 @@ export async function transcribe(project, track, progress, mode) {
     progress('Extracting audio from the selected track…');
     await ff(['-i', project.video, '-map', `0:a:${track}`, '-ar', '16000', '-ac', '1', wav]);
     progress(speechOnly ? 'Detecting speech locally…' : 'Transcribing speech locally…');
-    await run(join(setup, '.venv', 'Scripts', 'python.exe'), [
+    await run(process.env.VIDEO_EDITOR_PYTHON || (process.platform === 'darwin'
+      ? join(setup, '.venv', 'bin', 'python') : join(setup, '.venv', 'Scripts', 'python.exe')), [
       join(root, 'transcribe.py'), join(setup, 'tools', 'faster-whisper'), wav, output,
       ...(speechOnly ? ['--speech-only'] : mode === 'subtitles' ? ['--subtitles'] : [])
     ]);

@@ -1,0 +1,79 @@
+name: Build Rust desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-desktop, main]
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-desktop.yml'
+      - '*.mjs'
+      - 'editor.js'
+      - 'index.html'
+      - 'style.css'
+      - 'transcribe.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows-x64, os: windows-2025, bundles: 'nsis,msi' }
+          - { name: Mac-Apple-Silicon, os: macos-15, bundles: dmg }
+          - { name: Mac-Intel, os: macos-15-intel, bundles: dmg }
+    defaults:
+      run:
+        working-directory: rust
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rust/package-lock.json
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Prepare editor resources
+        run: |
+          npm ci --no-audit --no-fund
+          node stage.cjs
+          npx --no-install tauri icon icon.svg
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/src-tauri/target/release/deps
+            rust/src-tauri/target/release/build
+            rust/src-tauri/target/release/.fingerprint
+          key: rust-${{ matrix.name }}-${{ hashFiles('rust/src-tauri/Cargo.*') }}
+      - name: Compile Rust and create installers
+        run: npx --no-install tauri build --bundles "${{ matrix.bundles }}" --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AI-Video-Editor-${{ matrix.name }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            rust/src-tauri/target/release/bundle/nsis/*.exe
+            rust/src-tauri/target/release/bundle/msi/*.msi
+            rust/src-tauri/target/release/bundle/dmg/*.dmg
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'Windows-x64' && always()
+        with:
+          name: Cargo-lock
+          path: rust/src-tauri/Cargo.lock
+          retention-days: 7

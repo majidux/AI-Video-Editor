@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -35,7 +35,22 @@ export function openBrowser(url) {
   return powershell('Start-Process ([Console]::In.ReadToEnd())', url);
 }
 
+const vaultKey = Buffer.from(process.env.EDITOR_VAULT_KEY || '', 'hex');
+delete process.env.EDITOR_VAULT_KEY;
 function protect(value, decrypt = false) {
+  if (process.platform === 'darwin') {
+    if (vaultKey.length !== 32) throw new Error('The macOS Keychain is unavailable.');
+    const bytes = Buffer.from(value, 'base64');
+    if (decrypt) {
+      const cipher = createDecipheriv('aes-256-gcm', vaultKey, bytes.subarray(0, 12));
+      cipher.setAuthTag(bytes.subarray(12, 28));
+      return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('base64');
+    }
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', vaultKey, nonce);
+    const data = Buffer.concat([cipher.update(bytes), cipher.final()]);
+    return Buffer.concat([nonce, cipher.getAuthTag(), data]).toString('base64');
+  }
   const action = decrypt ? 'Unprotect' : 'Protect';
   return powershell(`
     $ErrorActionPreference = 'Stop'

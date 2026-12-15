@@ -1,0 +1,5 @@
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/engine/
+src-tauri/icons/
+src-tauri/gen/

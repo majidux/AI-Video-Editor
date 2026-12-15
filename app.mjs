@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -30,7 +32,10 @@ for (const entry of await readdir(scratch, { withFileTypes: true })) {
 }
 const work = await mkdtemp(join(scratch, process.pid + '-'));
 const launchBrowser = desktop ? address => { process.stdout.write('browser ' + address + '\n'); } : openBrowser;
-const rules = await readFile(join(setup, 'AGENTS.md'), 'utf8');
+const rules = await readFile(join(setup, 'AGENTS.md'), 'utf8').catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+  return 'Suggest conservative edits and preserve speech.';
+});
 const preferences = `The creator's video editing settings follow. Obey them unless the creator explicitly overrides a setting.\n${rules}`;
 const modelDefault = process.env.VIDEO_EDITOR_MODEL || 'gpt-6.2-sol';
 const defaultSettings = { speechBuffer: 2, captions: true, captionColor: '#ffffff', obsMic: false, model: modelDefault, effort: 'low', volume: 100, musicVolume: 20, customSettings: [] };
@@ -121,6 +126,16 @@ async function load(file, name, folder) {
 }
 
 function chooseFile() {
+  if (process.platform === 'darwin') {
+    return promisify(execFile)('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `
+      const app = Application.currentApplication();
+      app.includeStandardAdditions = true;
+      let paths = [];
+      try { paths = app.chooseFile({multipleSelectionsAllowed: true}).map(file => file.toString()); }
+      catch (error) { if (error.errorNumber !== -128) throw error; }
+      JSON.stringify(paths);
+    `]).then(({stdout}) => stdout.trim());
+  }
   return powershell(`
     Add-Type -AssemblyName System.Windows.Forms
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -495,7 +510,7 @@ async function action(path, req) {
     return;
   }
   if (path === '/browse') {
-    busy = 'Choose a video in the Windows file picker…';
+    busy = 'Choose videos in the file picker…';
     const source = await chooseFile();
     if (!source) return null;
     const videos = [], errors = [];
