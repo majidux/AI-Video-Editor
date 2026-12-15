@@ -5,8 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspect, protect, retained, render, renderSequence, setup, thumbnail, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
-import { uploadPrivate } from './youtube.mjs';
+import { inspect, protect, retained, render, renderSequence, setup, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
 import { Accounts, chat, chatText } from './accounts.mjs';
 import { createCustomSetting, updateCustomSettings, customGuidance, edgeProtection } from './custom-settings.mjs';
 
@@ -44,14 +43,14 @@ const openingRule = createCustomSetting({ name: 'Keep opening', description: 'Ke
   target: 'opening', type: 'slider', value: 10, min: 0, max: 30, step: 1 }, []);
 const toggleRule = createCustomSetting({ name: 'Keep reactions', description: 'Preserve visible reactions in cut reviews.',
   target: 'cuts', type: 'checkbox', value: true }, []);
-const styleRule = createCustomSetting({ name: 'Title style', description: 'Choose the YouTube title style.',
-  target: 'youtube', type: 'dropdown', options: ['Direct', 'Playful'], value: 'Direct' }, []);
+const styleRule = createCustomSetting({ name: 'Title style', description: 'Choose the subtitle style.',
+  target: 'subtitles', type: 'dropdown', options: ['Direct', 'Playful'], value: 'Direct' }, []);
 const rules = updateCustomSettings([openingRule, toggleRule, styleRule], {
   [openingRule.id]: 8, [toggleRule.id]: false, [styleRule.id]: 'Playful'
 });
 assert.deepEqual(edgeProtection(rules, { fps: 30, frames: 600 }), [{ start: 0, end: 240 }]);
 assert.deepEqual(customGuidance(rules, 'cuts'), []);
-assert.equal(customGuidance(rules, 'youtube')[0].value, 'Playful');
+assert.equal(customGuidance(rules, 'subtitles')[0].value, 'Playful');
 assert.deepEqual(updateCustomSettings(rules, {}, [styleRule.id]), rules.slice(0, 2));
 assert.throws(() => updateCustomSettings(rules, { [openingRule.id]: 100 }), /valid value/);
 assert.throws(() => createCustomSetting({ ...openingRule, target: 'musicSeparation' }, []), /editor can apply/);
@@ -68,8 +67,8 @@ try {
   const url = chunk.toString().trim();
   const require = createRequire(join(setup, 'package.json'));
   const puppeteer = require('puppeteer-core');
-  const edge = join(process.env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe');
-  browser = await puppeteer.launch({ executablePath: edge, headless: true, userDataDir: join(temp, 'edge'),
+  const browserPath = process.env.VIDEO_EDITOR_TEST_BROWSER || join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe');
+  browser = await puppeteer.launch({ executablePath: browserPath, headless: true, userDataDir: join(temp, 'browser'),
     args: ['--disable-background-networking', '--no-first-run'] });
   const page = await browser.newPage();
   await page.setViewport({ width: 1370, height: 900 });
@@ -81,7 +80,7 @@ try {
   const mockQuestion = request => {
     const path = new URL(request.url()).pathname;
     if (path.endsWith('/status')) return request.respond({ contentType: 'application/json',
-      body: JSON.stringify({ connected: true, accounts: [], errors: {}, youtube: false, planLimitReached }) });
+      body: JSON.stringify({ connected: true, accounts: [], errors: {}, planLimitReached }) });
     if (path.endsWith('/chat-history')) return request.respond({ contentType: 'application/json',
       body: JSON.stringify([{ question: 'Earlier question', answer: 'Earlier answer' }]) });
     if (path.endsWith('/models')) return request.respond({ contentType: 'application/json', body: '[]' });
@@ -109,7 +108,6 @@ try {
   await page.type('#prompt', 'Can I ask without a video?');
   assert.equal(await page.$('#start'), null);
   assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
-  assert.equal(await page.$eval('#uploadPrivate', node => node.disabled), false);
   await page.click('#reviewAI');
   assert.equal(await page.$eval('#status', node => node.textContent), 'Open a video first.');
   assert.equal(await page.$eval('#send', node => node.getAttribute('aria-label')), 'Send message');
@@ -315,26 +313,15 @@ try {
   const source = await inspect(fixture);
   assert.equal(result.streams.filter(stream => stream.codec_type === 'audio').length,
     source.streams.filter(stream => stream.codec_type === 'audio').length);
-  const image = await thumbnail({ video: output, fps, width: width - 32, height }, temp, 0,
-    { x: 0, y: 0, width: width - 32, height }, 'TEST FRAME');
-  const still = await inspect(image);
-  assert.equal(still.streams[0].width, 1280);
-  assert.equal(still.streams[0].height, 720);
-
   const first = { start: 3, end: 4, reason: 'Pause' };
   const second = { start: 5, end: 6, reason: 'Retake' };
   const third = { start: 7, end: 8, reason: 'Dead air' };
   const suggestions = [[first, second], [first, second], [first, second], [second, third], []];
-  let youtubeConnected = false;
   const pendingRequests = [];
-  const uploadRequests = [];
-  const configImports = [];
-  let youtubeSignIns = 0;
   let reviewPhase = '';
   let releaseReview;
   let failReview = false;
   let exportProgress = null;
-  let releaseUpload;
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const path = new URL(request.url()).pathname;
@@ -351,30 +338,12 @@ try {
         reviewPhase = '';
       }
     }
-    if (path.endsWith('/finish')) {
-      const payload = JSON.parse(request.postData());
-      if (payload.upload) {
-        uploadRequests.push(payload);
-        exportProgress = { phase: 'Creating the title, description, and thumbnail…' };
-        await new Promise(resolve => { releaseUpload = resolve; });
-        exportProgress = null;
-        if (uploadRequests.length === 1) return request.respond({ status: 400, contentType: 'application/json',
-          body: JSON.stringify({ error: 'Test upload interrupted.' }) });
-        return request.respond({ contentType: 'application/json', body: JSON.stringify({ title: 'Private upload test' }) });
-      }
-    }
-    if (path.endsWith('/youtube-config')) {
-      configImports.push(JSON.parse(request.postData()));
-      return request.respond({ contentType: 'application/json', body: 'null' });
-    }
     const mock = path.endsWith('/status')
-      ? { connected: true, accounts: [], errors: {}, youtube: youtubeConnected, googleConfigured: youtubeConnected,
+      ? { connected: true, accounts: [], errors: {},
         busy: exportProgress?.phase || reviewPhase, exportProgress }
       : path.endsWith('/models')
         ? [{ slug: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
           { slug: 'test-model', name: 'Test Model', efforts: [] }]
-        : path.endsWith('/youtube-signin')
-          ? { setup: ++youtubeSignIns === 1 }
           : path.endsWith('/propose')
             ? { answer: 'Here are suggested cuts.', cuts: suggestions.shift() }
             : path.endsWith('/ask')
@@ -390,25 +359,9 @@ try {
   assert.equal(await page.$eval('#effort', node => node.value), '');
   await page.select('#model', 'gpt-6.2-sol');
   await page.select('#effort', 'high');
-  assert.equal(await page.$('#youtubeConfig'), null);
-  assert.equal(await page.$('#googleFile'), null);
-  await page.click('#youtubeLogin');
-  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Google Cloud opened.'));
-  assert.equal(configImports.length, 0);
-  const mockCredentials = { installed: { client_id: 'drag-test.apps.googleusercontent.com' } };
-  await page.$eval('#youtubePanel', (panel, data) => {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([JSON.stringify(data)], 'credentials.json', { type: 'application/json' }));
-    panel.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
-  }, mockCredentials);
-  await page.waitForFunction(() => !document.querySelector('#youtubeLogin').disabled &&
-    document.querySelector('#status').textContent === '');
-  assert.deepEqual(configImports, [mockCredentials]);
-  assert.equal(youtubeSignIns, 2);
   assert.equal(await page.$eval('#prompt', node => node.value), '');
   assert.equal(await page.$eval('#reviewAI', node => node.textContent), 'Review AI cuts');
   assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
-  youtubeConnected = true;
   await page.click('#reviewAI');
   await page.waitForSelector('#progressOverlay', { visible: true });
   assert.equal(await page.$eval('#progressTitle', node => node.textContent), 'Reviewing AI cuts');
@@ -430,19 +383,15 @@ try {
     await response;
     await reviewReady();
     assert.equal(await page.$$eval('.proposal', items => items.length), 2);
-    assert.equal(uploadRequests.length, 0);
   };
   await reviewReady();
   await page.click('#previewCuts');
   await reviewReady();
   await rerunReview();
-  youtubeConnected = false;
   await page.click('#discard');
-  await page.waitForFunction(() => document.querySelector('#youtubeLogin').textContent === 'Connect YouTube');
   assert.equal(await page.$$eval('.proposal', items => items.length), 0);
   await reviewReady();
   await rerunReview();
-  youtubeConnected = true;
   await page.click('.proposal:nth-child(2) input');
   await page.type('#prompt', 'Find one more cut.');
   await page.click('#send');
@@ -457,7 +406,6 @@ try {
     { instruction: 'Find one more cut.', useDefaults: false, effort: 'high',
       pending: [{ start: 3, end: 4 }, { start: 5, end: 6 }] }
   ]);
-  assert.equal(uploadRequests.length, 0);
   assert.equal(await page.$eval('.proposal:nth-child(2) input', node => node.checked), false);
   assert.equal(await page.$$eval('.proposalRange', items => items.length), 2);
   assert.equal(await page.$eval('#selectAllCuts', node => node.indeterminate), true);
@@ -490,25 +438,6 @@ try {
   assert.equal(await page.$$eval('.range.cut', items => items.length), 3);
   assert.equal(await page.$$eval('.proposal', items => items.length), 1);
   assert.equal(await page.$$eval('.proposalRange', items => items.length), 0);
-  assert.equal(await page.$eval('#uploadPrivate', node => node.textContent), 'Upload privately');
-  await page.click('#uploadPrivate');
-  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Creating the title, description, and thumbnail…');
-  assert.equal(await page.$eval('#progressTitle', node => node.textContent), 'Exporting and uploading privately');
-  exportProgress = { phase: 'Uploading privately to YouTube…', fraction: .62 };
-  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Uploading privately to YouTube…' &&
-    document.querySelector('#progressPercent').textContent === '62%');
-  releaseUpload();
-  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Test upload interrupted.') &&
-    !document.querySelector('#export').disabled);
-  assert.equal(await page.$eval('#uploadPrivate', node => node.disabled), false);
-  await page.click('#uploadPrivate');
-  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Creating the title, description, and thumbnail…');
-  releaseUpload();
-  await page.waitForFunction(() => document.querySelector('#status').textContent === 'Uploaded privately · Private upload test');
-  assert.equal(await page.$eval('#progressOverlay', node => node.hidden), true);
-  assert.equal(uploadRequests.length, 2);
-  assert.deepEqual(uploadRequests[0], uploadRequests[1]);
-  assert.equal(uploadRequests[0].cuts.length, 3);
 
   await seekFrame(15);
   await menuAction('markOut');
@@ -590,8 +519,6 @@ try {
   assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
   await page.click('#reviewAI');
   await page.waitForFunction(() => document.querySelector('#status').textContent === 'No cuts were proposed.');
-  assert.equal(await page.$eval('#uploadPrivate', node => node.textContent), 'Upload privately');
-  assert.equal(uploadRequests.length, 2);
 
   const musicFile = join(temp, 'Background test.wav');
   const generated = spawnSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=1900:duration=0.25', musicFile],
@@ -637,6 +564,7 @@ try {
   await page.evaluate(encoded => {
     const data = new DataTransfer();
     data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'Preview jumps.mp4', { type: 'video/mp4' }));
+    data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'Third.mp4', { type: 'video/mp4' }));
     document.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
   }, (await readFile(black)).toString('base64'));
   await page.waitForFunction(() => document.querySelector('#projectName').textContent === 'Preview jumps.mp4' &&
@@ -668,26 +596,64 @@ try {
   });
   await page.click('#play');
 
+  const keys = await page.$$eval('#timelineStack .tracks', rows => rows.map(row => row.dataset.key));
+  assert.equal(keys.length, 3);
+  const selectTimeline = index => page.click('#timelineStack .tracks:nth-child(' + (index + 1) + ') button');
+  assert.equal(await page.$$eval('.tracks .filmstrip', strips => strips.every(strip => strip.querySelector('img') && strip.clientHeight > 0)), true);
+  await page.click('.tracks:nth-child(3) .lane');
+  assert.equal(await page.$eval('#video', node => node.dataset.source), keys[2]);
+  await page.click('.tracks:nth-child(2) .lane', { button: 'right' });
+  await page.waitForSelector('#timelineMenu', { visible: true });
+  assert.equal(await page.$eval('#video', node => node.dataset.source), keys[1]);
+  await page.keyboard.press('Escape');
+  await seekFrame(10);
+  await menuAction('markIn');
+  await seekFrame(19);
+  await menuAction('markOut');
+  await menuAction('copyRange');
+  await selectTimeline(0);
+  await page.click('#resetTimeline');
+  await menuAction('pasteRange');
+  assert.equal(await page.$eval('#video', node => node.dataset.source), keys[1]);
+  await page.waitForFunction(() => document.querySelector('#video').readyState >= 2);
+  await page.click('#play');
+  await page.waitForFunction(key => {
+    const v = document.querySelector('#video');
+    return v.dataset.source === key && !v.paused && v.currentTime > .05;
+  }, { timeout: 6000 }, keys[0]);
+  await page.$eval('#video', node => node.pause());
+  await seekFrame(Math.round(fps) + 1);
+  assert.equal(await page.$eval('#video', node => node.dataset.source), keys[0]);
+  await selectTimeline(1);
+  assert.equal(await previewFrame(), 19);
+  const exportMain = async () => {
+    await page.click('#export');
+    await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Exported · '), { timeout: 60000 });
+    const file = await page.$eval('#status', n => n.textContent.slice('Exported · '.length));
+    return (await inspect(file)).streams;
+  };
+  const joined = await exportMain();
+  assert.equal(Number(joined[0].nb_frames), count + Math.round(fps));
+  assert.equal(joined[1].codec_type, 'audio');
+  await menuAction('undo');
+  await menuAction('copyAll');
+  await selectTimeline(1);
+  await page.click('#makeMain');
+  await page.waitForFunction(() => document.querySelector('#makeMain').hidden && !document.querySelector('#export').disabled);
+  await seekFrame(0);
+  await menuAction('pasteRange');
+  const reversed = await exportMain();
+  assert.equal(Number(reversed[0].nb_frames), 120 + Math.round(count * 10 / fps));
+  assert.equal(reversed[1].codec_type, 'audio');
+
   const auth = new Accounts(join(temp, 'vault'));
   await auth.load();
-  const setupResult = await auth.begin('youtube', new URL(url).origin, undefined, address => {
-    assert.equal(address, 'https://console.cloud.google.com/apis/credentials');
-  });
-  assert.deepEqual(setupResult, { setup: true });
-  assert.equal(auth.status().youtubePending, false);
   assert.match(auth.data.host, /^urn:uuid:[0-9a-f-]{36}$/);
   const legacyHost = auth.data.host.slice('urn:uuid:'.length);
   auth.data.host = legacyHost;
-  await auth.configureGoogle({ installed: { client_id: 'test.apps.googleusercontent.com', client_secret: 'test-secret' } });
-  assert.doesNotMatch(await readFile(join(temp, 'vault', 'accounts.dpapi'), 'utf8'), /test-secret/);
+  await auth.save();
   const reopened = new Accounts(join(temp, 'vault'));
   await reopened.load();
-  assert.equal(reopened.status().googleConfigured, true);
-  await reopened.begin('youtube', new URL(url).origin, undefined, address => {
-    const authorize = new URL(address);
-    assert.equal(authorize.origin, 'https://accounts.google.com');
-    assert.equal(authorize.searchParams.get('scope'), 'https://www.googleapis.com/auth/youtube.upload');
-  });
   await reopened.begin('openai', new URL(url).origin, undefined, address => {
     assert.equal(new URL(address).searchParams.get('ext_agent_host_id'), `urn:uuid:${legacyHost}`);
   });
@@ -695,7 +661,6 @@ try {
   await relaunch.load();
   assert.equal(relaunch.data.host, `urn:uuid:${legacyHost}`);
 
-  let inserted = 0, custom = 0;
   const originalFetch = globalThis.fetch;
   const sse = (...events) => new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\r\n\r\n').join(''),
     { headers: { 'content-type': 'text/event-stream' } });
@@ -746,29 +711,11 @@ try {
       { type: 'response.completed' });
     assert.deepEqual(await chat('test', 'test-model', 'Return edit JSON.', []), { message: 'Cut ready', cuts: [] });
   } finally { globalThis.fetch = originalFetch; }
-  globalThis.fetch = async (url, options) => {
-    if (url.includes('/videos?') && options.method === 'POST') {
-      inserted++;
-      assert.equal(JSON.parse(options.body).status.privacyStatus, 'private');
-      return new Response(null, { headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test' } });
-    }
-    if (url.includes('upload_id=test')) return Response.json({ id: 'TEST_VIDEO' });
-    assert.match(url, /thumbnails\/set/);
-    custom++;
-    return custom === 1 ? Response.json({ error: { message: 'Test failure' } }, { status: 403 }) : Response.json({});
-  };
-  try {
-    const job = { export: output, thumbnail: image, title: 'Test', description: 'Test private upload' };
-    await assert.rejects(uploadPrivate('test', job, () => {}), /video is private/);
-    assert.match(await uploadPrivate('test', job, () => {}), /TEST_VIDEO/);
-    assert.equal(inserted, 1);
-    assert.equal(custom, 2);
-  } finally { globalThis.fetch = originalFetch; }
   await page.close();
   const stopped = once(app, 'exit', { signal: AbortSignal.timeout(18000) });
   app.stdin.end();
   assert.deepEqual(await stopped, [0, null]);
-  console.log('Passed: chat reply and visible errors, drag-to-scrub, multiple-cut approval and frame-exact MP4 export, preview and export volume, crop, thumbnail, sign-in setup, private upload retry, desktop shutdown.');
+  console.log('Passed: multi-video copy, playback and main export, chat reply and visible errors, drag-to-scrub, multiple-cut approval and frame-exact MP4 export, preview and export volume, crop, sign-in setup, desktop shutdown.');
 } finally {
   if (browser) await browser.close();
   if (app.exitCode === null && app.signalCode === null) {

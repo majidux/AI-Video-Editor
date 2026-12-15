@@ -11,7 +11,7 @@ export function sliceClip(clip, start, end) {
   const left = Math.max(start, clip.offset);
   const right = Math.min(end, clip.offset + clip.end - clip.start);
   if (left >= right) return [];
-  return [{ start: clip.start + left - clip.offset, end: clip.start + right - clip.offset, original: clip.original }];
+  return [{ start: clip.start + left - clip.offset, end: clip.start + right - clip.offset, original: clip.original, ...(clip.sourceKey ? { sourceKey: clip.sourceKey } : {}) }];
 }
 
 export function timelineCutRanges(clips, cuts) {

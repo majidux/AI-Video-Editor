@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-const targets = new Set(['cuts', 'subtitles', 'youtube', 'opening', 'ending']);
+const targets = new Set(['cuts', 'subtitles', 'opening', 'ending']);
 const protectionTargets = new Set(['opening', 'ending']);
 const clean = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const kinds = ['checkbox', 'slider', 'dropdown'];
@@ -46,7 +46,7 @@ function validateValue(setting, value) {
 export function updateCustomSettings(settings, values, removed) {
   if (values === undefined && removed === undefined) return settings;
   const deletes = new Set(Array.isArray(removed) ? removed : []);
-  return settings.filter(setting => !deletes.has(setting.id)).map(setting => {
+  return settings.filter(setting => targets.has(setting.target) && !deletes.has(setting.id)).map(setting => {
     if (!values || !Object.hasOwn(values, setting.id)) return setting;
     const value = values[setting.id];
     validateValue(setting, value);

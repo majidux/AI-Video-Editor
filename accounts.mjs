@@ -13,9 +13,7 @@ const reasoningModels = new Set([
 ]);
 const modelEfforts = model => reasoningModels.has(model.replace(/-\d{4}-\d{2}-\d{2}$/, '')) ? effortLevels : [];
 const openaiScopes = `openid profile email offline_access resource.invoke ${permission}`;
-const youtubeScope = 'https://www.googleapis.com/auth/youtube.upload';
 const openaiToken = issuer + '/api/accounts/oauth/token';
-const googleToken = 'https://oauth2.googleapis.com/token';
 const random = () => randomBytes(32).toString('base64url');
 
 export function powershell(script, input = '') {
@@ -100,6 +98,8 @@ export class Accounts {
     try {
       const encrypted = await readFile(join(this.folder, 'accounts.dpapi'), 'utf8');
       this.data = JSON.parse(Buffer.from(await protect(encrypted, true), 'base64'));
+      const { host, openai, active, chatHistory, editorSettings } = this.data;
+      this.data = { host, openai, active, chatHistory, editorSettings };
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(this.data.host)) {
         this.data.host = `urn:uuid:${this.data.host}`;
       }
@@ -147,32 +147,22 @@ export class Accounts {
   }
 
   async begin(provider, origin, selected, launch = openBrowser) {
-    const openai = provider === 'openai';
-    const registration = openai
-      ? this.data.openai.find(account => account.client === selected)
-      : this.data.googleClient;
-    if (!openai && !registration) {
-      await launch('https://console.cloud.google.com/apis/credentials');
-      return { setup: true };
-    }
+    if (provider !== 'openai') throw new Error('Unsupported provider.');
+    const registration = this.data.openai.find(account => account.client === selected);
     const state = random(), verifier = random(), nonce = random();
-    const redirect = origin + (openai ? '/auth/callback' : '/youtube/callback');
+    const redirect = origin + '/auth/callback';
     const client = registration?.client || 'dynamic_agent_client';
-    const url = new URL(openai ? issuer + '/api/accounts/authorize' : 'https://accounts.google.com/o/oauth2/v2/auth');
+    const url = new URL(issuer + '/api/accounts/authorize');
     const params = {
       client_id: client, redirect_uri: redirect, response_type: 'code', state,
       code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-      scope: openai ? openaiScopes : youtubeScope
+      scope: openaiScopes
     };
-    if (openai) {
-      Object.assign(params, { nonce, resource, ext_agent_host_id: this.data.host });
-      if (!registration) params.agent_name_hint = 'AI Video Editor';
-      if (registration?.id_token) params.id_token_hint = registration.id_token;
-      if (registration?.email) params.login_hint = registration.email;
-      await this.save();
-    } else {
-      Object.assign(params, { access_type: 'offline', prompt: 'select_account consent' });
-    }
+    Object.assign(params, { nonce, resource, ext_agent_host_id: this.data.host });
+    if (!registration) params.agent_name_hint = 'AI Video Editor';
+    if (registration?.id_token) params.id_token_hint = registration.id_token;
+    if (registration?.email) params.login_hint = registration.email;
+    await this.save();
     url.search = new URLSearchParams(params);
     delete this.errors[provider];
     this.pending[provider] = { state, verifier, nonce, redirect, registration, expires: Date.now() + 10 * 60000 };
@@ -189,30 +179,23 @@ export class Accounts {
     try {
       const code = query.get('code');
       if (query.has('error') || !code) throw new Error('Sign-in was declined or interrupted.');
-      const openai = provider === 'openai';
       const issued = query.get('client_id');
       const { registration, redirect, verifier, nonce } = attempt;
       const client = registration?.client || issued;
-      if (!client || (openai && !/^oaiapp_[A-Za-z0-9_-]+$/.test(client)) ||
-        (openai && issued && issued !== client)) throw new Error('Missing or inconsistent ChatGPT registration.');
+      if (!client || (!/^oaiapp_[A-Za-z0-9_-]+$/.test(client)) ||
+        (issued && issued !== client)) throw new Error('Missing or inconsistent ChatGPT registration.');
       const params = { grant_type: 'authorization_code', client_id: client, code, code_verifier: verifier, redirect_uri: redirect };
-      if (openai) params.resource = resource;
-      else if (registration.secret) params.client_secret = registration.secret;
-      const result = await json(await form(openai ? openaiToken : googleToken, params), openai ? 'ChatGPT' : 'Google');
+      params.resource = resource;
+      const result = await json(await form(openaiToken, params), 'ChatGPT');
       if (!result.access_token) throw new Error('Sign-in did not return an access token.');
       const account = { ...result, client, expires: Date.now() + Number(result.expires_in || 3600) * 1000 };
-      if (openai) {
-        const identity = await validateIdentity(result.id_token, client, nonce);
-        if (registration && registration.sub !== identity.sub) throw new Error('ChatGPT returned a different account.');
-        account.sub = identity.sub;
-        account.email = identity.email || identity.sub;
-        this.data.openai = this.data.openai.filter(saved => saved.client !== client).concat(account);
-        this.data.active = client;
-        if (!result.scope?.split(' ').includes(permission)) this.errors.openai = 'Enable ChatGPT plan access to use the editor chat.';
-      } else {
-        if (!result.scope?.split(' ').includes(youtubeScope)) throw new Error('Grant YouTube upload access to continue.');
-        this.data.youtube = account;
-      }
+      const identity = await validateIdentity(result.id_token, client, nonce);
+      if (registration && registration.sub !== identity.sub) throw new Error('ChatGPT returned a different account.');
+      account.sub = identity.sub;
+      account.email = identity.email || identity.sub;
+      this.data.openai = this.data.openai.filter(saved => saved.client !== client).concat(account);
+      this.data.active = client;
+      if (!result.scope?.split(' ').includes(permission)) this.errors.openai = 'Enable ChatGPT plan access to use the editor chat.';
       await this.save();
     } catch (error) {
       this.errors[provider] = error.message;
@@ -220,39 +203,24 @@ export class Accounts {
     }
   }
 
-  async configureGoogle(config) {
-    const client = config?.installed?.client_id;
-    if (typeof client !== 'string' || !client.endsWith('.apps.googleusercontent.com')) {
-      throw new Error('Choose the JSON for a Google OAuth Desktop app client.');
-    }
-    this.data.googleClient = { client, secret: config.installed.client_secret };
-    delete this.data.youtube;
-    await this.save();
-  }
-
   async signout(provider) {
-    const openai = provider === 'openai';
-    const account = openai ? this.active() : this.data.youtube;
+    const account = this.active();
     if (account) {
       await this.renewals.get(account)?.catch(() => {});
       try {
-        if (openai && account.refresh_token) {
+        if (account.refresh_token) {
           const discovery = await fetch(issuer + '/.well-known/openid-configuration', { signal: AbortSignal.timeout(5000) })
             .then(res => json(res, 'ChatGPT'));
           if (new URL(discovery.revocation_endpoint).origin === issuer) {
             await form(discovery.revocation_endpoint, { token: account.refresh_token, token_type_hint: 'refresh_token', client_id: account.client });
           }
-        } else if (!openai && (account.refresh_token || account.access_token)) {
-          await form('https://oauth2.googleapis.com/revoke', { token: account.refresh_token || account.access_token });
         }
       } catch {
         // A provider can be unreachable. Always clear the local session.
       }
-      if (openai) {
-        this.data.openai = this.data.openai.map(saved => saved.client === account.client
-          ? { client: saved.client, sub: saved.sub, email: saved.email } : saved);
-        delete this.data.active;
-      } else delete this.data.youtube;
+      this.data.openai = this.data.openai.map(saved => saved.client === account.client
+        ? { client: saved.client, sub: saved.sub, email: saved.email } : saved);
+      delete this.data.active;
     }
     delete this.pending[provider];
     delete this.errors[provider];
@@ -264,41 +232,37 @@ export class Accounts {
     const connected = !!(account?.access_token && account.scope?.split(' ').includes(permission));
     const pending = name => this.pending[name]?.expires > Date.now();
     return {
-      connected, activeAccount: account?.client, email: account?.email, youtube: !!this.data.youtube?.access_token,
-      googleConfigured: !!this.data.googleClient, errors: this.errors,
-      openaiPending: pending('openai'), youtubePending: pending('youtube'),
+      connected, activeAccount: account?.client, email: account?.email, errors: this.errors,
+      openaiPending: pending('openai'),
       accounts: this.data.openai.map(({ client, email }) => ({ client, email }))
     };
   }
 
-  async token(provider) {
-    const openai = provider === 'openai';
-    const account = openai ? this.active() : this.data.youtube;
-    if (!(openai ? this.status().connected : this.status().youtube)) throw new Error(`Sign in to ${openai ? 'ChatGPT' : 'YouTube'} first.`);
+  async token() {
+    const account = this.active();
+    if (!this.status().connected) throw new Error('Sign in to ChatGPT first.');
     if (account.expires > Date.now() + 60000) return account.access_token;
     let renewal = this.renewals.get(account);
     if (!renewal) {
-      renewal = this.renewToken(provider, account).finally(() => this.renewals.delete(account));
+      renewal = this.renewToken(account).finally(() => this.renewals.delete(account));
       this.renewals.set(account, renewal);
     }
     return renewal;
   }
 
-  async renewToken(provider, account) {
-    const openai = provider === 'openai';
+  async renewToken(account) {
     const params = { grant_type: 'refresh_token', client_id: account.client, refresh_token: account.refresh_token };
-    if (openai) params.resource = resource;
-    else if (this.data.googleClient.secret) params.client_secret = this.data.googleClient.secret;
-    const refreshed = await json(await form(openai ? openaiToken : googleToken, params), 'Could not renew sign-in');
+    params.resource = resource;
+    const refreshed = await json(await form(openaiToken, params), 'Could not renew sign-in');
     Object.assign(account, refreshed, { expires: Date.now() + Number(refreshed.expires_in || 3600) * 1000 });
     await this.save();
-    if (openai && !this.status().connected) throw new Error('ChatGPT plan permission has expired. Sign in again.');
+    if (!this.status().connected) throw new Error('ChatGPT plan permission has expired. Sign in again.');
     return account.access_token;
   }
 
   async models() {
     if (!this.status().connected) return [];
-    const result = await catalog(await this.token('openai'));
+    const result = await catalog(await this.token());
     return (result.models || []).filter(model => model.visibility === 'list' && typeof model.slug === 'string')
       .map(({ slug, display_name }) => ({ slug, name: display_name, efforts: modelEfforts(slug) }));
   }

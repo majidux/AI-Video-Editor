@@ -13,10 +13,9 @@
     <div id="projectName" class="projectName">Untitled edit</div>
     <div class="topActions">
       <button id="openSettings" class="quiet">Settings</button>
-      <button id="open" class="quiet">Open video</button>
+      <button id="open" class="quiet">Open videos</button>
       <button id="export" class="quiet" disabled>Export MP4</button>
       <button id="reviewAI" class="primary">Review AI cuts</button>
-      <button id="uploadPrivate" class="quiet">Upload privately</button>
     </div>
   </header>
   <main id="workspace">
@@ -31,8 +30,8 @@
       </div>
       <div id="stage" class="stage">
         <button id="drop" class="drop">
-          <span class="uploadIcon" aria-hidden="true">↑</span>
-          <strong>Drop a video here</strong>
+          <span class="importIcon" aria-hidden="true">↑</span>
+          <strong>Drop videos here</strong>
           <span>or browse files</span>
         </button>
         <div id="picture" class="picture" hidden>
@@ -110,27 +109,22 @@
           </button>
         </form>
       </div>
-      <div id="youtubePanel" class="youtube">
-        <strong>YouTube</strong>
-        <div class="youtubeActions">
-          <button id="youtubeLogin">Connect YouTube</button>
-        </div>
-        <div id="youtubeAuthStatus" class="muted" role="status">Private uploads</div>
-      </div>
     </aside>
     </div>
     <div id="timelineDivider" class="divider" role="separator" aria-label="Resize Timeline"
       aria-controls="editorPanels timelinePanel" aria-orientation="horizontal" tabindex="0"></div>
     <section id="timelinePanel" class="timeline">
       <div class="sectionBar">
-        <h2>Timeline</h2><span id="cutCount" class="muted" hidden></span>
+        <h2>Timelines</h2>
+        <button id="makeMain" class="quiet" hidden>Make main</button><span id="cutCount" class="muted" hidden></span>
         <div class="timelineActions">
           <button id="resetTimeline" title="Clear cuts, pasted clips, and markers, and reset the playhead and zoom" disabled>Reset timeline</button>
         </div>
         <label class="zoom">Zoom <input id="zoom" type="range" min="1" max="30" value="1" aria-label="Timeline zoom"></label>
       </div>
+      <div id="timelineStack">
       <div class="tracks">
-        <div class="trackLabels"><div>Source</div><div>Video 1</div></div>
+        <button class="trackLabels" disabled><strong>Video 1</strong><span>Source</span></button>
         <div id="timelineScroll" class="timelineScroll">
           <div id="sheet" class="sheet" tabindex="0" aria-label="Video timeline. Right-click or press Shift+F10 for editing commands.">
             <div id="ruler" class="ruler"></div>
@@ -144,7 +138,8 @@
           </div>
         </div>
       </div>
-      <div class="statusBar"><span id="status" role="status"></span><span id="subtitleStatus" role="status"></span><a id="studio" target="_blank" rel="noopener" hidden>Open in YouTube Studio ↗</a></div>
+      </div>
+      <div class="statusBar"><span id="status" role="status"></span><span id="subtitleStatus" role="status"></span></div>
     </section>
   </main>
   <div id="timelineMenu" class="timelineMenu" role="group" aria-label="Timeline editing" hidden>
@@ -152,6 +147,7 @@
     <button id="markOut" type="button" title="Mark the last frame (O)" disabled>Mark out</button>
     <hr>
     <button id="copyRange" type="button" disabled>Copy</button>
+    <button id="copyAll" type="button" disabled>Copy all</button>
     <button id="cutRange" type="button" disabled>Cut</button>
     <button id="pasteRange" type="button" disabled>Paste</button>
     <button id="addCut" type="button" disabled>Add cut</button>

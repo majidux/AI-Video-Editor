@@ -9,8 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { Accounts, chat, chatText, openBrowser, powershell } from './accounts.mjs';
-import { setup, prepare, prepareMusic, makeSamples, analyze, transcribe, ranges, retained, protect, cropRect, render, renderSequence, thumbnail, savedReview, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
-import { uploadPrivate } from './youtube.mjs';
+import { setup, prepare, prepareMusic, makeSamples, analyze, transcribe, ranges, retained, protect, cropRect, render, renderSequence, savedReview, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
 import { createCustomSetting, updateCustomSettings, customGuidance, edgeProtection } from './custom-settings.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -32,11 +31,22 @@ for (const entry of await readdir(scratch, { withFileTypes: true })) {
 const work = await mkdtemp(join(scratch, process.pid + '-'));
 const launchBrowser = desktop ? address => { process.stdout.write('browser ' + address + '\n'); } : openBrowser;
 const rules = await readFile(join(setup, 'AGENTS.md'), 'utf8');
-const voice = await readFile(join(process.env.USERPROFILE || '', '.codex', 'youtube', 'voice.md'), 'utf8').catch(() => '');
 const preferences = `The creator's video editing settings follow. Obey them unless the creator explicitly overrides a setting.\n${rules}`;
 const modelDefault = process.env.VIDEO_EDITOR_MODEL || 'gpt-6.2-sol';
 const defaultSettings = { speechBuffer: 2, captions: true, captionColor: '#ffffff', obsMic: false, model: modelDefault, effort: 'low', volume: 100, musicVolume: 20, customSettings: [] };
-const editorSettings = () => ({ ...defaultSettings, ...accounts.data.editorSettings });
+const editorSettings = () => ({ ...defaultSettings, ...accounts.data.editorSettings,
+  customSettings: updateCustomSettings(accounts.data.editorSettings?.customSettings || [], {}, []) });
+const projects = new Map();
+let mainKey;
+function activate(key) {
+  if (!projects.has(key)) throw new Error('Unknown timeline.');
+  if (project?.key === key) return;
+  if (project) Object.assign(project, { job, conversation, editConversation });
+  project = projects.get(key);
+  job = project.job;
+  conversation = project.conversation || [];
+  editConversation = project.editConversation || [];
+}
 let project, busy = '', job, conversation = [], editConversation = [];
 const planLimits = new Set();
 let historyError = '';
@@ -101,12 +111,10 @@ async function load(file, name, folder) {
   building(0);
   next.samples = await makeSamples(next, building);
   const { cuts: reviewedCuts, subtitles: reviewedSubtitles } = await savedReview(file, name, next, phase => importStep(name, phase));
-  const previous = project;
-  project = { ...next, name, reviewedCuts, reviewedSubtitles, key: randomBytes(10).toString('hex') };
-  job = null;
-  conversation = [];
-  editConversation = [];
-  if (previous) await rm(previous.folder, { recursive: true, force: true }).catch(() => {});
+  const item = { ...next, name, reviewedCuts, reviewedSubtitles, key: randomBytes(10).toString('hex') };
+  projects.set(item.key, item);
+  mainKey ??= item.key;
+  activate(item.key);
   const { video, folder: _, reviewedCuts: __, reviewedSubtitles: ___, ...info } = project;
   return { ...info, microphoneTracks: project.tracks.flatMap((name, index) => isMicrophoneTrack(name) ? [index] : []),
     savedSubtitles: reviewedSubtitles, subtitleSourceNote: subtitleSourceNote() };
@@ -118,7 +126,8 @@ function chooseFile() {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     $dialog.Filter = 'Video files|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.ts;*.mts;*.wmv|All files|*.*'
-    if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write($dialog.FileName) }
+    $dialog.Multiselect = $true
+    if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write((ConvertTo-Json -InputObject @($dialog.FileNames) -Compress)) }
   `);
 }
 
@@ -196,7 +205,7 @@ async function ask(input) {
   const settingRequest = command ? question.slice(command[0].length).trim() : null;
   busy = 'ChatGPT is replying…';
   const client = accounts.active()?.client;
-  const token = await accounts.token('openai');
+  const token = await accounts.token();
   if (settingRequest === '') {
     const answer = 'Describe the setting after /addsetting. For example, /addsetting Add a slider to protect the first 10 seconds from AI cuts.';
     await remember(client, question, answer);
@@ -211,9 +220,9 @@ async function ask(input) {
     })
     : 'No video is open.';
   const text = await infer(chatText, token, requestedModel(input.model),
-    `You are the assistant inside a Windows video editor. Reply directly in the user's language. Use the supplied project details when relevant. This request never changes the timeline or uploads anything. You have project details here, without the source footage.
+    `You are the assistant inside a Windows video editor. Reply directly in the user's language. Use the supplied project details when relevant. This request never changes the timeline. You have project details here, without the source footage.
 Return JSON with "answer" (the message to show) and "editRequested" (a boolean).
-${settingRequest === null ? `Set "editRequested" to true only if the user explicitly asks you to cut or trim their open video. Tell them to use Review AI cuts. For questions, manual editing instructions, chat, or upload-only requests, set it to false and answer directly. If they ask to create a persistent setting, tell them to start their message with /addsetting and set editRequested=false. Do not return customSetting or claim a setting was created.` : `The /addsetting command was used. Set editRequested=false and return "customSetting": null or one setting definition for the description in the latest message. The setting must fit one supported target: cuts (AI cut-review guidance), subtitles (style of translated English subtitles), youtube (style of YouTube title, description, or thumbnail), opening (exact time to keep at the start), or ending (exact time to keep at the end). Explain unavailable operations instead of inventing a setting for them. The editor cannot separate music or vocals or execute generated code.
+${settingRequest === null ? `Set "editRequested" to true only if the user explicitly asks you to cut or trim their open video. Tell them to use Review AI cuts. For questions, manual editing instructions, or chat, set it to false and answer directly. If they ask to create a persistent setting, tell them to start their message with /addsetting and set editRequested=false. Do not return customSetting or claim a setting was created.` : `The /addsetting command was used. Set editRequested=false and return "customSetting": null or one setting definition for the description in the latest message. The setting must fit one supported target: cuts (AI cut-review guidance), subtitles (style of translated English subtitles), opening (exact time to keep at the start), or ending (exact time to keep at the end). Explain unavailable operations instead of inventing a setting for them. The editor cannot separate music or vocals or execute generated code.
 Return a definition as {name,description,target,type,value,request}. The request field must quote the user's explicit request verbatim from their latest message, in their original language. Use checkbox with a boolean, slider with numeric min,max,step,value and unit, or dropdown with 2–8 string options and a matching value. Slider values must align with the step starting at min. For opening or ending use a slider in seconds. Use a short name and a description that explains how the selected value changes the operation. For a creation request, let the app confirm the save.
 Existing custom settings: ${JSON.stringify(settings.map(({ name, target }) => ({ name, target })))}`}
 ${context}`,
@@ -282,7 +291,7 @@ async function propose(input) {
   if (!custom && !useDefaults) throw new Error('Describe the edits you want or start with your saved preferences.');
   busy = 'Checking your ChatGPT connection…';
   const client = accounts.active()?.client;
-  const token = await accounts.token('openai');
+  const token = await accounts.token();
   let candidatesForReview = [];
   if (useDefaults) {
     const saved = buffer === 2 && track === 0 && project.reviewedCuts.length > 0;
@@ -360,7 +369,7 @@ async function playerSubtitles(input) {
   if (segments.length) {
     const phase = 'Translating microphone speech into English subtitles…';
     exportStep(phase, 0);
-    const token = await accounts.token('openai');
+    const token = await accounts.token();
     for (let index = 0; index < segments.length; index += 60) {
       const batch = segments.slice(index, index + 60);
       const translated = await infer(chat, token, model,
@@ -376,6 +385,7 @@ async function playerSubtitles(input) {
 }
 
 async function finish(input) {
+  if (input.key !== mainKey) throw new Error('Only the main timeline can be exported.');
   exportStep('Preparing the approved edit…');
   const { track, model } = current(input);
   const volume = input.volume ?? 100;
@@ -384,37 +394,28 @@ async function finish(input) {
   const musicVolume = bounded(input.musicVolume ?? saved.musicVolume, 100, 'Music volume');
   const { captionColor, customSettings } = saved;
   const captionGuidance = customGuidance(customSettings, 'subtitles');
-  const youtubeGuidance = customGuidance(customSettings, 'youtube');
   const music = project.music && musicVolume > 0 ? { ...project.music, volume: musicVolume } : null;
   const cuts = ranges(input.cuts, project.frames);
-  const keep = renderSequence(cuts, project.frames, input.clips);
+  const keep = renderSequence(cuts, project.frames, input.clips, projects, project.fps);
   cropRect(input.crop, project);
   const account = accounts.status();
   const settings = JSON.stringify([project.key, keep, input.crop, track, model, !!input.captions, volume,
     input.captions ? [input.effort || '', captionGuidance, captionColor, input.microphone === true, account.connected, account.activeAccount] : '',
     music?.key, music?.volume]);
-  if (input.upload && !account.youtube) throw new Error('Connect YouTube to upload privately.');
   if (job?.settings !== settings) {
     const folder = await mkdtemp(join(project.folder, 'render-'));
     job = { settings, folder };
-  }
-  let analysis, keptSpeech;
-  if (input.upload && !job.thumbnail) {
-    exportStep('Analyzing retained footage…');
-    analysis = await analyze(project, track, exportStep);
-    keptSpeech = analysis.segments.filter(segment => keep.some(part =>
-      part.start / project.fps < segment.end && part.end / project.fps > segment.start));
   }
   if (!job.export) {
     let subtitles = [];
     if (input.captions) {
       const result = await playerSubtitles(input);
-      subtitles = result.cues.filter(cue => keep.some(part =>
+      subtitles = result.cues.filter(cue => keep.some(part => !part.sourceKey &&
         part.start / project.fps < cue.end && part.end / project.fps > cue.start));
       job.subtitleNote = subtitles.length ? 'English subtitles included' :
         result.note || 'No player subtitles fall within the retained footage.';
     }
-    const file = await render(project, job.folder, keep, input.crop, subtitles, volume, music, exportStep, captionColor);
+    const file = await render(project, job.folder, keep, input.crop, subtitles, volume, music, exportStep, captionColor, projects);
     exportStep('Saving the finished MP4…');
     const exports = process.env.VIDEO_EDITOR_EXPORTS || join(root, 'Exports');
     await mkdir(exports, { recursive: true });
@@ -431,45 +432,12 @@ async function finish(input) {
     }
     job.export = destination;
   }
-  if (!input.upload) return { file: job.export, subtitleNote: job.subtitleNote };
-  exportStep('Checking the YouTube connection…');
-  const youtube = await accounts.token('youtube');
-  if (!job.thumbnail) {
-    exportStep('Creating the title, description, and thumbnail…');
-    const token = await accounts.token('openai');
-    const kept = {
-      ...analysis,
-      images: analysis.images.filter(({ frame }) => keep.some(part => part.start <= frame && frame < part.end))
-    };
-    const packageInfo = await infer(chat, token, model, `
-Create a truthful YouTube title, description and thumbnail for the retained edit. Return JSON {title,description,thumbnailText,thumbnailSourceSeconds}.
-Use the strongest concrete subject in the first 40 characters where possible. Keep the title under 60 characters. Make the thumbnail complement the title, with up to 3 words and strong contrast. It uses a frame from the actual edit.
-Lead the description with two specific viewer-facing lines about what the video delivers. Use search terms naturally. Do not invent numbers, claims, links or timestamps.
-Apply these custom YouTube settings: ${JSON.stringify(youtubeGuidance)}
-${voice ? 'Creator voice profile:\n' + voice : ''}
-`, [{ role: 'user', content: [
-      { type: 'input_text', text: 'Creator edit conversation: ' + JSON.stringify(editConversation) + '\nRetained source frame ranges in playback order: ' + JSON.stringify(keep) },
-      ...evidence(kept, keptSpeech)
-    ] }], input.effort);
-    job.title = Array.from(String(packageInfo.title || '').replace(/[<>\r\n]/g, '').trim()).slice(0, 100).join('');
-    job.description = String(packageInfo.description || '').replace(/[<>]/g, '').trim();
-    while (Buffer.byteLength(job.description) > 5000) job.description = job.description.slice(0, -1);
-    if (!job.title || !job.description) throw new Error('ChatGPT returned incomplete YouTube metadata. Try again.');
-    const suggested = Math.round(Number(packageInfo.thumbnailSourceSeconds) * project.fps);
-    const frame = keep.some(part => part.start <= suggested && suggested < part.end)
-      ? suggested : Math.floor((keep[0].start + keep[0].end - 1) / 2);
-    const text = String(packageInfo.thumbnailText || '').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ').slice(0, 26);
-    const image = await thumbnail(project, job.folder, frame, input.crop, text);
-    await copyFile(image, job.export.replace(/\.mp4$/, '.jpg'));
-    job.thumbnail = image;
-  }
-  exportStep('Starting the private upload…');
-  const url = await uploadPrivate(youtube, job, exportStep);
-  return { file: job.export, title: job.title, url, subtitleNote: job.subtitleNote };
+  return { file: job.export, subtitleNote: job.subtitleNote };
 }
 
 async function action(path, req) {
   if (path === '/music') {
+    activate(req.headers['x-project-key']);
     if (!project || req.headers['x-project-key'] !== project.key) throw new Error('Open a video before adding music.');
     busy = 'Preparing background music…';
     const name = basename(decodeURIComponent(req.headers['x-video-name'] || 'Background music'));
@@ -513,6 +481,12 @@ async function action(path, req) {
     } catch (error) { await rm(folder, { recursive: true, force: true }); throw error; }
   }
   const input = await body(req);
+  if (path === '/main') {
+    if (!projects.has(input.key)) throw new Error('Unknown timeline.');
+    mainKey = input.key;
+    return;
+  }
+  if (input.key) activate(input.key);
   if (path === '/music-remove') {
     current(input);
     const previous = project.music;
@@ -524,22 +498,26 @@ async function action(path, req) {
     busy = 'Choose a video in the Windows file picker…';
     const source = await chooseFile();
     if (!source) return null;
-    const folder = await mkdtemp(join(work, 'clip-'));
-    try {
-      return await load(source, basename(source), folder);
-    } catch (error) { await rm(folder, { recursive: true, force: true }); throw error; }
+    const videos = [], errors = [];
+    for (const file of JSON.parse(source)) {
+      const folder = await mkdtemp(join(work, 'clip-'));
+      try { videos.push(await load(file, basename(file), folder)); }
+      catch (error) {
+        errors.push(basename(file) + ': ' + error.message);
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+    return { videos, errors };
   }
   if (path === '/chat-signin') return accounts.begin('openai', origin, input.account, launchBrowser);
-  if (path === '/youtube-signin') return accounts.begin('youtube', origin, undefined, launchBrowser);
   if (path === '/chat-signout') {
     await accounts.signout('openai');
     conversation = [];
+    for (const item of projects.values()) { delete item.conversation; delete item.editConversation; }
     editConversation = [];
     historyError = '';
     return;
   }
-  if (path === '/youtube-signout') return accounts.signout('youtube');
-  if (path === '/youtube-config') return accounts.configureGoogle(input);
   if (path === '/ask') return ask(input);
   if (path === '/propose') return propose(input);
   if (path === '/subtitles') {
@@ -559,8 +537,8 @@ const server = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, origin);
   let own = false;
   try {
-    if (req.method === 'GET' && ['/auth/callback', '/youtube/callback'].includes(pathname)) {
-      const provider = pathname.startsWith('/auth') ? 'openai' : 'youtube';
+    if (req.method === 'GET' && pathname === '/auth/callback') {
+      const provider = 'openai';
       try {
         await accounts.callback(provider, searchParams);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('Signed in. Return to AI Video Editor.');
@@ -586,23 +564,25 @@ const server = createServer(async (req, res) => {
     if (path === '/status') {
       const account = accounts.status();
       respond(res, { ...account, settings: editorSettings(), busy, importProgress, exportProgress, file: job?.export,
-        videoId: job?.videoId, thumbnailSet: job?.thumbnailSet, historyError,
+        historyError,
         planLimitReached: account.connected && planLimits.has(account.activeAccount) });
       return;
     }
     if (path === '/chat-history') { respond(res, accounts.chatHistory()); return; }
-    if (project && path === `/media/${project.key}`) {
-      await serve(req, res, project.video, 'video/mp4');
+    const media = projects.get(path.split('/')[2]);
+    if (media && path === `/media/${media.key}`) {
+      await serve(req, res, media.video, 'video/mp4');
       return;
     }
-    if (project?.music && path === `/music/${project.music.key}`) {
-      await serve(req, res, project.music.file, 'audio/mp4');
+    const music = path.startsWith('/music/') && [...projects.values()].find(item => item.music && path === '/music/' + item.music.key)?.music;
+    if (music) {
+      await serve(req, res, music.file, 'audio/mp4');
       return;
     }
-    if (project && path.startsWith(`/sample/${project.key}/`)) {
+    if (media && path.startsWith(`/sample/${media.key}/`)) {
       const sample = Number(path.split('/').at(-1));
-      if (project.samples.includes(sample)) {
-        await serve(req, res, join(project.folder, `sample-${sample}.jpg`), 'image/jpeg');
+      if (media.samples.includes(sample)) {
+        await serve(req, res, join(media.folder, `sample-${sample}.jpg`), 'image/jpeg');
         return;
       }
     }
