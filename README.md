@@ -1,4 +1,28 @@
-# AI Video Editor for Windows
+# AI Video Editor
+
+## Rust desktop builds
+
+The `rust-desktop` branch adds a Tauri host under `rust/`. It reuses the editor UI and Node.js media service. The Windows C# launcher continues to work separately.
+
+### Download a build
+
+Open [GitHub Actions](https://github.com/majidux/AI-Video-Editor/actions), choose **Build Rust desktop**, then open the successful run for your commit. Under **Artifacts**, download the ZIP for your computer and extract it.
+
+| Artifact | Installer |
+| --- | --- |
+| AI-Video-Editor-Windows-x64 | Choose either the NSIS EXE or the MSI |
+| AI-Video-Editor-Mac-Apple-Silicon | DMG for M-series Macs |
+| AI-Video-Editor-Mac-Intel | DMG for Intel Macs |
+
+These are private test builds. They are not signed for public distribution or notarized by Apple. The workflow retains downloads for seven days. It does not create public releases. Push changes to the Rust project, workflow or shared editor files to start another build. No local Rust compiler is required.
+
+### Runtime setup
+
+The packages include Node.js, FFmpeg and FFprobe. Exports go to the user's Videos or Movies folder under `AI Video Editor/Exports`. App settings and sign-in data are separate from the C# edition.
+
+For speech analysis and transcription, set `VIDEO_EDITOR_TOOLS` to the existing tools directory before launching the app. It can contain optional editing instructions in `AGENTS.md` and cached models under `tools/faster-whisper`. Provide a Python environment with NumPy and faster-whisper in `.venv` there, or set `VIDEO_EDITOR_PYTHON` to the Python executable. The models and personal settings are excluded from GitHub builds.
+
+## Original Windows editor
 
 Open **Settings** to set the speech buffer, subtitles, original audio volume, and background music volume. The **Model** and **Effort** controls are in the AI Assistant panel. **Choose music** adds a local audio file to the current video. It loops across the edited playback and export, with the original audio still in the mix. Changing the speech buffer or speech track clears pending suggestions so you can run a fresh review.
 
