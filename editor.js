@@ -1,7 +1,12 @@
 import { placeClips, sliceClip, timelineCutRanges, visibleRanges } from './timeline.mjs';
 
 const $ = id => document.getElementById(id);
-const video = $('video');
+let video = $('video');
+let standby = video.cloneNode();
+standby.removeAttribute('id');
+standby.style.opacity = '0';
+video.after(standby);
+const players = [video, standby];
 const backgroundMusic = $('backgroundMusic');
 const picture = $('picture');
 let project, crop, markIn, markOut, cursor = 0, cuttingCrop = false;
@@ -70,6 +75,7 @@ function updateButtons() {
   $('pasteRange').disabled = disabled || !clipboard.length;
   $('undo').disabled = disabled || !history.length;
   $('undo').textContent = 'Undo ' + (history.at(-1)?.action || 'cut');
+  $('resetMark').disabled = disabled || (markIn == null && markOut == null);
   $('resetTimeline').disabled = disabled;
   const selectedCuts = proposals.filter(cut => cut.selected).length;
   const allCuts = $('selectAllCuts');
@@ -265,12 +271,20 @@ function seek(frame, pause = true) {
   activeClip = placed.find(clip => previewFrame < clip.offset + clip.end - clip.start);
   const key = activeClip.sourceKey || project.key;
   const resume = !video.paused;
-  if (video.dataset.source !== key) {
-    video.dataset.source = key;
-    video.src = 'media/' + key;
-    if (resume) video.play().catch(error => { if (error.name !== 'AbortError') status(error.message); });
+  if (video.dataset.source !== key && video.dataset.source && video.style.opacity !== '0') {
+    video.pause();
+    video.removeAttribute('id');
+    [video, standby] = [standby, video];
+    video.id = 'video';
+    video.volume = standby.volume;
+    $('play').textContent = '▶';
+    $('play').setAttribute('aria-label', 'Play');
   }
-  if (video.readyState) positionVideo();
+  loadFrame(video, key, activeClip.start + previewFrame - activeClip.offset);
+  if (!video.loadingSource) presentFrame();
+  if (resume && video.paused) video.play().catch(error => {
+    if (error.name !== 'AbortError') status(error.message);
+  });
   showCursor();
 }
 
@@ -308,26 +322,66 @@ function keepPlayback(time) {
   }
 }
 
-function tick(_, { mediaTime }) {
-  keepPlayback(mediaTime);
-  video.requestVideoFrameCallback(tick);
+// Seek the idle player ahead of the cut. Reusing an already decoded frame
+// avoids resetting the decoder at the exact moment we switch players.
+function loadFrame(player, key, frame) {
+  const target = (frame + .25) / project.fps;
+  player.targetTime = target;
+  if (player.dataset.source !== key || player.error) {
+    player.dataset.source = key;
+    player.loadingSource = true;
+    player.src = 'media/' + key;
+  } else if (!player.loadingSource && player.readyState >= 1) positionVideo(player);
 }
-video.requestVideoFrameCallback(tick);
-function positionVideo() {
-  const frame = activeClip.start + Math.min(durationFrames - 1, cursor) - activeClip.offset;
-  video.currentTime = Math.min((frame + .25) / project.fps, Math.max(0, video.duration - .001));
+
+function positionVideo(player) {
+  const target = Math.min(player.targetTime, Math.max(0, player.duration - .001));
+  if (Math.abs(player.currentTime - target) > .0001) player.currentTime = target;
 }
-video.addEventListener('loadedmetadata', positionVideo);
-video.addEventListener('ended', () => {
-  if (advancePlayback(activeClip.offset + activeClip.end - activeClip.start)) video.play().catch(error => status(error.message));
-});
-for (const event of ['play', 'pause', 'ended']) video.addEventListener(event, () => {
-  $('play').textContent = video.paused ? '▶' : 'Ⅱ';
-  $('play').setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
-});
-video.addEventListener('error', () => status('The video could not be played. Reopen it to try again.'));
-for (const event of ['play', 'playing', 'pause', 'seeked', 'ended']) video.addEventListener(event, syncMusic);
-for (const event of ['waiting', 'seeking']) video.addEventListener(event, () => backgroundMusic.pause());
+
+function prepareNext() {
+  const boundary = activeClip.offset + activeClip.end - activeClip.start;
+  const frame = nextPlayable(boundary);
+  if (frame >= durationFrames) return;
+  const next = placed.find(clip => frame < clip.offset + clip.end - clip.start);
+  const key = next.sourceKey || project.key;
+  if (key !== video.dataset.source) loadFrame(standby, key, next.start + frame - next.offset);
+}
+
+function presentFrame() {
+  if (video.loadingSource || video.seeking || video.readyState < 2) return;
+  video.style.opacity = '1';
+  standby.style.opacity = '0';
+  prepareNext();
+}
+
+for (const player of players) {
+  function tick(_, { mediaTime }) {
+    if (player === video) keepPlayback(mediaTime);
+    player.requestVideoFrameCallback(tick);
+  }
+  player.requestVideoFrameCallback(tick);
+  player.addEventListener('loadedmetadata', () => { player.loadingSource = false; positionVideo(player); });
+  for (const event of ['loadeddata', 'seeked', 'canplay']) {
+    player.addEventListener(event, () => { if (player === video) presentFrame(); });
+  }
+  player.addEventListener('ended', () => {
+    if (player !== video || !player.ended) return;
+    if (advancePlayback(activeClip.offset + activeClip.end - activeClip.start)) video.play().catch(error => status(error.message));
+  });
+  for (const event of ['play', 'playing', 'pause', 'seeked', 'ended']) player.addEventListener(event, () => {
+    if (player !== video) return;
+    $('play').textContent = video.paused ? '▶' : 'Ⅱ';
+    $('play').setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+    syncMusic();
+  });
+  player.addEventListener('error', () => {
+    if (player === video) status('The video could not be played. Reopen it to try again.');
+  });
+  for (const event of ['waiting', 'seeking']) player.addEventListener(event, () => {
+    if (player === video) backgroundMusic.pause();
+  });
+}
 backgroundMusic.addEventListener('loadedmetadata', syncMusic);
 $('previewCuts').addEventListener('change', () => { redraw(); syncMusic(); });
 
@@ -403,10 +457,12 @@ function fit() {
   const scale = Math.min(area.width / rect.width, area.height / rect.height);
   picture.style.width = rect.width * scale + 'px';
   picture.style.height = rect.height * scale + 'px';
-  video.style.width = project.width * scale + 'px';
-  video.style.height = project.height * scale + 'px';
-  video.style.left = (cuttingCrop ? 0 : -crop.x * scale) + 'px';
-  video.style.top = (cuttingCrop ? 0 : -crop.y * scale) + 'px';
+  for (const player of players) {
+    player.style.width = project.width * scale + 'px';
+    player.style.height = project.height * scale + 'px';
+    player.style.left = (cuttingCrop ? 0 : -crop.x * scale) + 'px';
+    player.style.top = (cuttingCrop ? 0 : -crop.y * scale) + 'px';
+  }
   $('cropMask').style.left = crop.x * scale + 'px';
   $('cropMask').style.top = crop.y * scale + 'px';
   $('cropMask').style.width = crop.width * scale + 'px';
@@ -939,6 +995,11 @@ function setMarker(isStart) {
 }
 $('markIn').onclick = () => setMarker(true);
 $('markOut').onclick = () => setMarker(false);
+$('resetMark').onclick = () => {
+  markIn = markOut = null;
+  redraw();
+  status('Selection cleared.');
+};
 
 function copyMarked(range) {
   const removed = timelineCutRanges(placed, cuts).sort((a, b) => a.start - b.start);

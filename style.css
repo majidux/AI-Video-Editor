@@ -184,3 +184,5 @@ textarea { padding: 9px; resize: vertical; width: 100%; }
 }
 
 .picture video { object-fit: contain; background: black; }
+
+.picture video:not(#video) { pointer-events: none; }

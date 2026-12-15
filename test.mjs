@@ -218,6 +218,18 @@ try {
   assert.equal(await page.$eval('#copyRange', node => node.disabled), false);
   await menuAction('copyRange');
   await seekFrame(9);
+  await menuAction('markIn');
+  await page.click('#resetMark');
+  assert.equal(await page.$('#overlays .selection'), null);
+  await menuAction('markIn');
+  await seekFrame(12);
+  await menuAction('markOut');
+  await page.click('#resetMark');
+  assert.equal(await page.$('#overlays .selection'), null);
+  assert.equal(await page.$eval('#resetMark', node => node.disabled), true);
+  assert.equal(await page.$eval('#scrubber', node => node.value), '12');
+  assert.equal(await page.$eval('#pasteRange', node => node.disabled), false);
+  await seekFrame(9);
   await page.waitForFunction(fps => {
     const video = document.querySelector('#video');
     return !video.seeking && Math.floor(video.currentTime * fps) === 9;
@@ -322,9 +334,16 @@ try {
   let releaseReview;
   let failReview = false;
   let exportProgress = null;
+  let delayedSource, signalRequest, releaseSource;
+  const requested = new Promise(resolve => { signalRequest = resolve; });
+  const resumeSource = new Promise(resolve => { releaseSource = resolve; });
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const path = new URL(request.url()).pathname;
+    if (delayedSource && path.endsWith('/media/' + delayedSource)) {
+      signalRequest();
+      await resumeSource;
+    }
     if (path.endsWith('/propose')) {
       const { instruction, useDefaults, effort, pending } = JSON.parse(request.postData());
       pendingRequests.push({ instruction, useDefaults, effort, pending });
@@ -561,12 +580,19 @@ try {
   await page.click('#saveSettings');
   await page.waitForFunction(() => !document.querySelector('#settingsDialog').open);
 
-  await page.evaluate(encoded => {
+  async function colorClip(color) {
+    const file = join(temp, color + '.mp4');
+    const result = spawnSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i',
+      'color=' + color + ':s=320x180:r=10:d=12', '-c:v', 'libx264', file], { windowsHide: true });
+    assert.equal(result.status, 0, result.stderr.toString());
+    return (await readFile(file)).toString('base64');
+  }
+  await page.evaluate((encoded, blue) => {
     const data = new DataTransfer();
     data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'Preview jumps.mp4', { type: 'video/mp4' }));
-    data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'Third.mp4', { type: 'video/mp4' }));
+    data.items.add(new File([Uint8Array.from(atob(blue), c => c.charCodeAt(0))], 'Third.mp4', { type: 'video/mp4' }));
     document.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
-  }, (await readFile(black)).toString('base64'));
+  }, await colorClip('red'), await colorClip('blue'));
   await page.waitForFunction(() => document.querySelector('#projectName').textContent === 'Preview jumps.mp4' &&
     document.querySelector('#video').readyState >= 2 && !document.querySelector('#forwardFive').disabled);
   const previewFrame = () => page.$eval('#scrubber', node => Number(node.value));
@@ -645,6 +671,57 @@ try {
   const reversed = await exportMain();
   assert.equal(Number(reversed[0].nb_frames), 120 + Math.round(count * 10 / fps));
   assert.equal(reversed[1].codec_type, 'audio');
+
+  // Insert half a second of blue inside red and check both boundaries.
+  await menuAction('undo');
+  await selectTimeline(2);
+  await seekFrame(10);
+  await menuAction('markIn');
+  await seekFrame(14);
+  await menuAction('markOut');
+  await menuAction('copyRange');
+  await selectTimeline(1);
+  await seekFrame(5);
+  await menuAction('pasteRange');
+  await seekFrame(0);
+  await page.waitForFunction(() => [...document.querySelectorAll('#picture video')].every(v => v.readyState >= 2 && !v.seeking));
+  const colors = await page.evaluate(async () => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const sequence = [];
+    document.querySelector('#play').click();
+    const start = performance.now();
+    while (performance.now() - start < 2000) {
+      await new Promise(requestAnimationFrame);
+      const visible = [...document.querySelectorAll('#picture video')].filter(v => getComputedStyle(v).opacity === '1');
+      ctx.clearRect(0, 0, 1, 1);
+      if (visible.length === 1) ctx.drawImage(visible[0], 0, 0, 1, 1);
+      const [r, , b] = ctx.getImageData(0, 0, 1, 1).data;
+      const color = r > 160 ? 'red' : b > 160 ? 'blue' : 'blank';
+      if (sequence.at(-1) !== color) sequence.push(color);
+    }
+    document.querySelector('#video').pause();
+    return sequence;
+  });
+  assert.deepEqual(colors, ['red', 'blue', 'red']);
+  await exportMain();
+  const colorFile = await page.$eval('#status', n => n.textContent.slice('Exported · '.length));
+  const pixels = spawnSync(ffmpeg, ['-loglevel', 'error', '-i', colorFile, '-vf', 'scale=1:1',
+    '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true });
+  assert.equal(pixels.status, 0, pixels.stderr.toString());
+  assert.equal(pixels.stdout.length, 125 * 3);
+  for (let i = 0; i < 125; i++) assert.ok(pixels.stdout[i * 3 + (i >= 5 && i < 10 ? 2 : 0)] > 160, 'frame ' + i);
+
+  await page.setCacheEnabled(false);
+  await selectTimeline(0);
+  await page.waitForFunction(() => document.querySelector('#video').style.opacity === '1');
+  delayedSource = keys[2];
+  await selectTimeline(2);
+  await Promise.race([requested, new Promise((_, reject) => setTimeout(() => reject(new Error('Missing media request')), 5000).unref())]);
+  assert.equal(await page.$eval('#video', v => v.readyState), 0);
+  assert.equal(await page.$eval('#picture video:not(#video)', v => v.style.opacity === '1' && v.readyState >= 2), true);
+  delayedSource = null;
+  releaseSource();
+  await page.waitForFunction(() => document.querySelector('#video').style.opacity === '1');
 
   const auth = new Accounts(join(temp, 'vault'));
   await auth.load();
