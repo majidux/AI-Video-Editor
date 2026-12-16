@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspect, protect, retained, render, renderSequence, setup, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
+import { uploadPrivate } from './youtube.mjs';
+import { thumbnail, inspect, protect, retained, render, renderSequence, setup, silenceCuts, remainingCuts, englishSubtitleCues, isMicrophoneTrack } from './media.mjs';
 import { Accounts, chat, chatText } from './accounts.mjs';
 import { createCustomSetting, updateCustomSettings, customGuidance, edgeProtection } from './custom-settings.mjs';
 
@@ -210,20 +211,25 @@ try {
   };
   await seekFrame(9);
   await openMenuAtStart();
-  await page.click('#markOut');
+  await page.click('#mark');
   assert.equal(await page.$eval('#copyRange', node => node.disabled), true);
   await seekFrame(5);
   await openMenuAtStart();
-  await page.click('#markIn');
+  await page.click('#mark');
   assert.equal(await page.$eval('#copyRange', node => node.disabled), false);
   await menuAction('copyRange');
   await seekFrame(9);
-  await menuAction('markIn');
+  await menuAction('mark');
   await page.click('#resetMark');
   assert.equal(await page.$('#overlays .selection'), null);
-  await menuAction('markIn');
+  await menuAction('mark');
   await seekFrame(12);
-  await menuAction('markOut');
+  await menuAction('mark');
+  await page.focus('#sheet');
+  await page.keyboard.press('m');
+  assert.equal(await page.$eval('#copyRange', node => node.disabled), true);
+  await menuAction('mark');
+  assert.equal(await page.$eval('#copyRange', node => node.disabled), false);
   await page.click('#resetMark');
   assert.equal(await page.$('#overlays .selection'), null);
   assert.equal(await page.$eval('#resetMark', node => node.disabled), true);
@@ -258,9 +264,9 @@ try {
   await menuAction('undo');
   assert.equal(await page.$$eval('.range.pasted', nodes => nodes.length), 0);
   await seekFrame(5);
-  await menuAction('markIn');
+  await menuAction('mark');
   await seekFrame(9);
-  await menuAction('markOut');
+  await menuAction('mark');
   await menuAction('cutRange');
   assert.equal(await page.$$eval('.range.cut', nodes => nodes.length), 1);
   await seekFrame(12);
@@ -274,9 +280,9 @@ try {
   await seekFrame(0);
   await page.click('#next');
   assert.match(await page.$eval('#frame', node => node.textContent), /^Frame 2 /);
-  await menuAction('markIn');
+  await menuAction('mark');
   await page.click('#next');
-  await menuAction('markOut');
+  await menuAction('mark');
   await menuAction('addCut');
   assert.equal(await page.$$eval('.range.cut', items => items.length), 1);
   const lane = await (await page.$('#lane')).boundingBox();
@@ -325,11 +331,21 @@ try {
   const source = await inspect(fixture);
   assert.equal(result.streams.filter(stream => stream.codec_type === 'audio').length,
     source.streams.filter(stream => stream.codec_type === 'audio').length);
+  const image = await thumbnail({ video: output, fps, width: width - 32, height }, temp, 0,
+    { x: 0, y: 0, width: width - 32, height }, 'TEST FRAME');
+  const still = await inspect(image);
+  assert.equal(still.streams[0].width, 1280);
+  assert.equal(still.streams[0].height, 720);
   const first = { start: 3, end: 4, reason: 'Pause' };
   const second = { start: 5, end: 6, reason: 'Retake' };
   const third = { start: 7, end: 8, reason: 'Dead air' };
   const suggestions = [[first, second], [first, second], [first, second], [second, third], []];
+  let youtubeConnected = false;
   const pendingRequests = [];
+  const uploadRequests = [];
+  const configImports = [];
+  let youtubeSignIns = 0;
+  let releaseUpload;
   let reviewPhase = '';
   let releaseReview;
   let failReview = false;
@@ -343,6 +359,25 @@ try {
     if (delayedSource && path.endsWith('/media/' + delayedSource)) {
       signalRequest();
       await resumeSource;
+    }
+    if (path.endsWith('/finish')) {
+      const payload = JSON.parse(request.postData());
+      if (payload.upload) {
+        uploadRequests.push(payload);
+        exportProgress = { phase: 'Creating the title, description, and thumbnail…' };
+        await new Promise(resolve => { releaseUpload = resolve; });
+        exportProgress = null;
+        if (uploadRequests.length === 1) return request.respond({ status: 400, contentType: 'application/json',
+          body: JSON.stringify({ error: 'Test upload interrupted.' }) });
+        return request.respond({ contentType: 'application/json', body: JSON.stringify({ title: 'Private upload test' }) });
+      }
+    }
+    if (path.endsWith('/youtube-config')) {
+      configImports.push(JSON.parse(request.postData()));
+      return request.respond({ contentType: 'application/json', body: 'null' });
+    }
+    if (path.endsWith('/youtube-signin')) {
+      return request.respond({ contentType: 'application/json', body: JSON.stringify({setup: ++youtubeSignIns === 1}) });
     }
     if (path.endsWith('/propose')) {
       const { instruction, useDefaults, effort, pending } = JSON.parse(request.postData());
@@ -359,7 +394,7 @@ try {
     }
     const mock = path.endsWith('/status')
       ? { connected: true, accounts: [], errors: {},
-        busy: exportProgress?.phase || reviewPhase, exportProgress }
+        youtube: youtubeConnected, busy: exportProgress?.phase || reviewPhase, exportProgress }
       : path.endsWith('/models')
         ? [{ slug: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
           { slug: 'test-model', name: 'Test Model', efforts: [] }]
@@ -378,6 +413,22 @@ try {
   assert.equal(await page.$eval('#effort', node => node.value), '');
   await page.select('#model', 'gpt-6.2-sol');
   await page.select('#effort', 'high');
+  assert.equal(await page.$('#youtubeConfig'), null);
+  assert.equal(await page.$('#googleFile'), null);
+  await page.click('#youtubeLogin');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Google Cloud opened.'));
+  assert.equal(configImports.length, 0);
+  const mockCredentials = { installed: { client_id: 'drag-test.apps.googleusercontent.com' } };
+  await page.$eval('#youtubePanel', (panel, data) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([JSON.stringify(data)], 'credentials.json', { type: 'application/json' }));
+    panel.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  }, mockCredentials);
+  await page.waitForFunction(() => !document.querySelector('#youtubeLogin').disabled &&
+    document.querySelector('#status').textContent === '');
+  assert.deepEqual(configImports, [mockCredentials]);
+  assert.equal(youtubeSignIns, 2);
+  youtubeConnected = true;
   assert.equal(await page.$eval('#prompt', node => node.value), '');
   assert.equal(await page.$eval('#reviewAI', node => node.textContent), 'Review AI cuts');
   assert.equal(await page.$eval('#reviewAI', node => node.disabled), false);
@@ -459,9 +510,9 @@ try {
   assert.equal(await page.$$eval('.proposalRange', items => items.length), 0);
 
   await seekFrame(15);
-  await menuAction('markOut');
+  await menuAction('mark');
   await seekFrame(17);
-  await menuAction('markIn');
+  await menuAction('mark');
   await menuAction('addCut');
   assert.equal(await page.$$eval('.range.cut', items => items.length), 4);
   assert.equal(await page.$eval('#cutCount', node => node.textContent), '4 applied');
@@ -522,7 +573,7 @@ try {
   assert.equal(await page.$$eval('.range.cut', items => items.length), 5);
   assert.equal(await page.$$eval('.proposal', items => items.length), 0);
   await page.click('#next');
-  await menuAction('markIn');
+  await menuAction('mark');
   await page.$eval('#zoom', node => { node.value = '10'; node.dispatchEvent(new Event('input')); });
   await page.click('#resetTimeline');
   assert.equal(await page.$$eval('.range', items => items.length), 0);
@@ -633,9 +684,9 @@ try {
   assert.equal(await page.$eval('#video', node => node.dataset.source), keys[1]);
   await page.keyboard.press('Escape');
   await seekFrame(10);
-  await menuAction('markIn');
+  await menuAction('mark');
   await seekFrame(19);
-  await menuAction('markOut');
+  await menuAction('mark');
   await menuAction('copyRange');
   await selectTimeline(0);
   await page.click('#resetTimeline');
@@ -658,6 +709,28 @@ try {
     const file = await page.$eval('#status', n => n.textContent.slice('Exported · '.length));
     return (await inspect(file)).streams;
   };
+  assert.equal(uploadRequests.length, 0);
+  assert.equal(await page.$eval('#uploadPrivate', node => node.textContent), 'Upload privately');
+  await page.click('#uploadPrivate');
+  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Creating the title, description, and thumbnail…');
+  assert.equal(await page.$eval('#progressTitle', node => node.textContent), 'Exporting and uploading privately');
+  exportProgress = { phase: 'Uploading privately to YouTube…', fraction: .62 };
+  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Uploading privately to YouTube…' &&
+    document.querySelector('#progressPercent').textContent === '62%');
+  releaseUpload();
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Test upload interrupted.') &&
+    !document.querySelector('#export').disabled);
+  assert.equal(await page.$eval('#uploadPrivate', node => node.disabled), false);
+  await page.click('#uploadPrivate');
+  await page.waitForFunction(() => document.querySelector('#progressPhase').textContent === 'Creating the title, description, and thumbnail…');
+  releaseUpload();
+  await page.waitForFunction(() => document.querySelector('#status').textContent === 'Uploaded privately · Private upload test');
+  assert.equal(await page.$eval('#progressOverlay', node => node.hidden), true);
+  assert.equal(uploadRequests.length, 2);
+  assert.deepEqual(uploadRequests[0], uploadRequests[1]);
+  assert.equal(uploadRequests[0].key, keys[0]);
+  assert.ok(uploadRequests[0].clips.some(clip => clip.sourceKey === keys[1]));
+  await selectTimeline(1);
   const joined = await exportMain();
   assert.equal(Number(joined[0].nb_frames), count + Math.round(fps));
   assert.equal(joined[1].codec_type, 'audio');
@@ -676,9 +749,9 @@ try {
   await menuAction('undo');
   await selectTimeline(2);
   await seekFrame(10);
-  await menuAction('markIn');
+  await menuAction('mark');
   await seekFrame(14);
-  await menuAction('markOut');
+  await menuAction('mark');
   await menuAction('copyRange');
   await selectTimeline(1);
   await seekFrame(5);
@@ -725,12 +798,24 @@ try {
 
   const auth = new Accounts(join(temp, 'vault'));
   await auth.load();
+  const setupResult = await auth.begin('youtube', new URL(url).origin, undefined, address => {
+    assert.equal(address, 'https://console.cloud.google.com/apis/credentials');
+  });
+  assert.deepEqual(setupResult, { setup: true });
+  assert.equal(auth.status().youtubePending, false);
   assert.match(auth.data.host, /^urn:uuid:[0-9a-f-]{36}$/);
   const legacyHost = auth.data.host.slice('urn:uuid:'.length);
   auth.data.host = legacyHost;
-  await auth.save();
+  await auth.configureGoogle({ installed: { client_id: 'test.apps.googleusercontent.com', client_secret: 'test-secret' } });
+  assert.doesNotMatch(await readFile(join(temp, 'vault', 'accounts.dpapi'), 'utf8'), /test-secret/);
   const reopened = new Accounts(join(temp, 'vault'));
   await reopened.load();
+  assert.equal(reopened.status().googleConfigured, true);
+  await reopened.begin('youtube', new URL(url).origin, undefined, address => {
+    const authorize = new URL(address);
+    assert.equal(authorize.origin, 'https://accounts.google.com');
+    assert.equal(authorize.searchParams.get('scope'), 'https://www.googleapis.com/auth/youtube.upload');
+  });
   await reopened.begin('openai', new URL(url).origin, undefined, address => {
     assert.equal(new URL(address).searchParams.get('ext_agent_host_id'), `urn:uuid:${legacyHost}`);
   });
@@ -788,11 +873,30 @@ try {
       { type: 'response.completed' });
     assert.deepEqual(await chat('test', 'test-model', 'Return edit JSON.', []), { message: 'Cut ready', cuts: [] });
   } finally { globalThis.fetch = originalFetch; }
+  let inserted = 0, custom = 0;
+  globalThis.fetch = async (url, options) => {
+    if (url.includes('/videos?') && options.method === 'POST') {
+      inserted++;
+      assert.equal(JSON.parse(options.body).status.privacyStatus, 'private');
+      return new Response(null, { headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test' } });
+    }
+    if (url.includes('upload_id=test')) return Response.json({ id: 'TEST_VIDEO' });
+    assert.match(url, /thumbnails\/set/);
+    custom++;
+    return custom === 1 ? Response.json({ error: { message: 'Test failure' } }, { status: 403 }) : Response.json({});
+  };
+  try {
+    const job = { export: output, thumbnail: image, title: 'Test', description: 'Test private upload' };
+    await assert.rejects(uploadPrivate('test', job, () => {}), /video is private/);
+    assert.match(await uploadPrivate('test', job, () => {}), /TEST_VIDEO/);
+    assert.equal(inserted, 1);
+    assert.equal(custom, 2);
+  } finally { globalThis.fetch = originalFetch; }
   await page.close();
   const stopped = once(app, 'exit', { signal: AbortSignal.timeout(18000) });
   app.stdin.end();
   assert.deepEqual(await stopped, [0, null]);
-  console.log('Passed: multi-video copy, playback and main export, chat reply and visible errors, drag-to-scrub, multiple-cut approval and frame-exact MP4 export, preview and export volume, crop, sign-in setup, desktop shutdown.');
+  console.log('Passed: multi-video copy, playback and main export, chat reply and visible errors, drag-to-scrub, multiple-cut approval and frame-exact MP4 export, preview and export volume, crop, sign-in setup, private YouTube upload and thumbnail retry, desktop shutdown.');
 } finally {
   if (browser) await browser.close();
   if (app.exitCode === null && app.signalCode === null) {

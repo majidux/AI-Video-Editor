@@ -8,7 +8,7 @@ const bin = path.join(root, 'binaries');
 const engine = path.join(root, 'engine');
 fs.mkdirSync(bin, { recursive: true });
 fs.mkdirSync(engine, { recursive: true });
-for (const name of ['app.mjs', 'accounts.mjs', 'custom-settings.mjs', 'media.mjs', 'timeline.mjs',
+for (const name of ['app.mjs', 'youtube.mjs', 'accounts.mjs', 'custom-settings.mjs', 'media.mjs', 'timeline.mjs',
   'editor.js', 'index.html', 'style.css', 'transcribe.py']) {
   fs.copyFileSync(path.join(__dirname, '..', name), path.join(engine, name));
 }

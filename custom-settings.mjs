@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-const targets = new Set(['cuts', 'subtitles', 'opening', 'ending']);
+const targets = new Set(['cuts', 'subtitles', 'youtube', 'opening', 'ending']);
 const protectionTargets = new Set(['opening', 'ending']);
 const clean = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const kinds = ['checkbox', 'slider', 'dropdown'];

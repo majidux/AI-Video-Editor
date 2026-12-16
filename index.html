@@ -15,6 +15,7 @@
       <button id="openSettings" class="quiet">Settings</button>
       <button id="open" class="quiet">Open videos</button>
       <button id="export" class="quiet" disabled>Export MP4</button>
+      <button id="uploadPrivate" class="quiet">Upload privately</button>
       <button id="reviewAI" class="primary">Review AI cuts</button>
     </div>
   </header>
@@ -109,6 +110,13 @@
           </button>
         </form>
       </div>
+      <div id="youtubePanel" class="youtube">
+        <strong>YouTube</strong>
+        <div class="youtubeActions">
+          <button id="youtubeLogin">Connect YouTube</button>
+        </div>
+        <div id="youtubeAuthStatus" class="muted" role="status">Private uploads</div>
+      </div>
     </aside>
     </div>
     <div id="timelineDivider" class="divider" role="separator" aria-label="Resize Timeline"
@@ -140,12 +148,11 @@
         </div>
       </div>
       </div>
-      <div class="statusBar"><span id="status" role="status"></span><span id="subtitleStatus" role="status"></span></div>
+      <div class="statusBar"><span id="status" role="status"></span><span id="subtitleStatus" role="status"></span><button id="studio" class="quiet" hidden>Open in YouTube Studio</button></div>
     </section>
   </main>
   <div id="timelineMenu" class="timelineMenu" role="group" aria-label="Timeline editing" hidden>
-    <button id="markIn" type="button" title="Mark the first frame (I)" disabled>Mark in</button>
-    <button id="markOut" type="button" title="Mark the last frame (O)" disabled>Mark out</button>
+    <button id="mark" type="button" title="Mark a selection endpoint at the playhead (M)" disabled>Mark</button>
     <hr>
     <button id="copyRange" type="button" disabled>Copy</button>
     <button id="copyAll" type="button" disabled>Copy all</button>

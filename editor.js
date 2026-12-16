@@ -67,8 +67,7 @@ function updateButtons() {
   $('copyAll').disabled = disabled;
   $('drop').disabled = localBusy;
   $('send').disabled = localBusy || loadingHistory || !auth.connected || !$('prompt').value.trim();
-  $('markIn').disabled = disabled;
-  $('markOut').disabled = disabled;
+  $('mark').disabled = disabled;
   $('addCut').disabled = disabled || !markedCut();
   $('copyRange').disabled = $('addCut').disabled;
   $('cutRange').disabled = $('addCut').disabled;
@@ -84,8 +83,8 @@ function updateButtons() {
   allCuts.indeterminate = selectedCuts > 0 && selectedCuts < proposals.length;
   $('approve').disabled = disabled || !selectedCuts;
   $('discard').disabled = localBusy;
-  for (const id of ['chatLogin', 'chatLogout']) {
-    $(id).disabled = localBusy || (id === 'chatLogin' && auth.openaiPending);
+  for (const id of ['chatLogin', 'chatLogout', 'youtubeLogin']) {
+    $(id).disabled = localBusy || (id === 'chatLogin' && auth.openaiPending) || (id === 'youtubeLogin' && auth.youtubePending);
   }
 }
 
@@ -124,6 +123,10 @@ async function refresh() {
   const planStatus = $('planStatus');
   planStatus.textContent = auth.planLimitReached ? 'Usage limit reached' : '';
   $('chatAuthStatus').textContent = auth.errors.openai || (auth.openaiPending ? 'Complete sign-in in your browser.' : '');
+  $('youtubeAuthStatus').textContent = auth.errors.youtube || (auth.youtubePending ? 'Complete sign-in in your browser.' :
+    auth.youtube ? 'Connected · Private uploads' : 'Private uploads');
+  $('youtubeLogin').textContent = auth.youtube ? 'Disconnect' : 'Connect YouTube';
+  $('studio').hidden = !project || auth.uploadedKey !== project.key;
   const signature = JSON.stringify(auth.accounts);
   if (signature !== authSignature) {
     authSignature = signature;
@@ -533,6 +536,8 @@ function refreshTimelines() {
     row.querySelector('input').disabled = !active;
   }
   $('makeMain').hidden = project.key === mainKey;
+  $('studio').hidden = !project || auth.uploadedKey !== project.key;
+  $('uploadPrivate').title = 'Upload the main timeline privately: ' + timelines.get(mainKey).info.name;
   $('export').title = 'Export main timeline: ' + timelines.get(mainKey).info.name;
   $('export').textContent = project.key === mainKey ? 'Export MP4' : 'Export main MP4';
 }
@@ -759,16 +764,16 @@ $('previewSubtitles').onclick = () => job(async () => {
   status(result.note || `${subtitleCues.length} English subtitles ready. Play or scrub to preview them.`);
 });
 
-function exportEdit() {
+function exportEdit(upload = false) {
   if (!project) return;
   job(async () => {
     video.pause();
     if (project.key !== mainKey) installed(timelines.get(mainKey).info);
-    const phase = 'Preparing your MP4…';
-    const name = 'Exporting MP4';
+    const phase = upload ? 'Preparing your private upload…' : 'Preparing your MP4…';
+    const name = upload ? 'Exporting and uploading privately' : 'Exporting MP4';
     status(phase);
-    const result = await withServerProgress(name, phase, () => post('finish', input()), true);
-    status('Exported · ' + result.file);
+    const result = await withServerProgress(name, phase, () => post('finish', { ...input(), upload }), true);
+    status(upload ? 'Uploaded privately · ' + result.title : 'Exported · ' + result.file);
     $('subtitleStatus').textContent = result.subtitleNote || '';
   });
 }
@@ -985,16 +990,18 @@ $('cropDone').onclick = () => toggleCrop(false);
 $('cropReset').onclick = resetCrop;
 $('zoom').oninput = ruler;
 stack.addEventListener('input', event => { if (event.target === $('scrubber')) seek(Number(event.target.value)); }, true);
-function setMarker(isStart) {
+$('mark').onclick = () => {
   const frame = Math.min(cursor, durationFrames - 1);
-  if (isStart) markIn = frame;
-  else markOut = frame;
-  status(markedCut() ? 'Range marked. Choose Copy, Cut, or Add cut.' :
-    isStart ? 'In point marked. Choose Mark out to complete the range.' : 'Out point marked. Choose Mark in to complete the range.');
+  if (markIn == null || markOut != null) {
+    markIn = frame;
+    markOut = null;
+    status('First point marked. Move the playhead and choose Mark again.');
+  } else {
+    markOut = frame;
+    status('Range marked. Choose Copy, Cut, or Add cut.');
+  }
   redraw();
-}
-$('markIn').onclick = () => setMarker(true);
-$('markOut').onclick = () => setMarker(false);
+};
 $('resetMark').onclick = () => {
   markIn = markOut = null;
   redraw();
@@ -1144,7 +1151,14 @@ $('reviewAI').onclick = () => {
     showProposals(result.cuts, !entered);
   });
 };
-$('export').onclick = exportEdit;
+$('uploadPrivate').onclick = () => {
+  if (!canRunVideoAction()) return;
+  if (!auth.youtube) { status('Connect YouTube to upload privately.'); return; }
+  if (!auth.connected) { status('Sign in to ChatGPT to prepare your YouTube upload.'); return; }
+  exportEdit(true);
+};
+$('export').onclick = () => exportEdit(false);
+$('studio').onclick = () => job(() => post('studio', { key: project.key }));
 $('prompt').oninput = updateButtons;
 
 function showProposals(cuts, replace) {
@@ -1210,6 +1224,21 @@ $('chatLogout').onclick = () => job(async () => {
   clearProposals();
   status('');
 });
+
+$('youtubeLogin').onclick = () => job(async () => {
+  const result = await post(auth.youtube ? 'youtube-signout' : 'youtube-signin');
+  status(result?.setup ? 'Google Cloud opened. Download your Desktop app OAuth JSON and drop it onto the YouTube panel.' : '');
+});
+function importYouTubeConfig(file) {
+  return job(async () => {
+    let config;
+    try { config = JSON.parse(await file.text()); }
+    catch { throw new Error('Choose a valid Google OAuth Desktop app JSON file.'); }
+    await post('youtube-config', config);
+    await post('youtube-signin');
+    status('');
+  });
+}
 
 const even = value => Math.round(value / 2) * 2;
 function applyCrop(x, y, width, height) {
@@ -1317,16 +1346,22 @@ stack.ondragstart = event => event.preventDefault();
 document.addEventListener('keydown', event => {
   if (!project || localBusy || event.defaultPrevented || /INPUT|TEXTAREA|SELECT|BUTTON/.test(event.target.tagName)) return;
   const bind = { ' ': togglePlay, ArrowLeft: $('prev').onclick, ArrowRight: $('next').onclick,
-    i: $('markIn').onclick, o: $('markOut').onclick };
+    m: $('mark').onclick, i: $('mark').onclick, o: $('mark').onclick };
+  if (event.ctrlKey || event.metaKey || event.altKey || (event.repeat && bind[event.key] === $('mark').onclick)) return;
   if (bind[event.key]) { event.preventDefault(); bind[event.key](); }
 });
+const youtubePanel = $('youtubePanel');
 function clearDragHighlight() {
   $('stage').classList.remove('dragging');
+  youtubePanel.classList.remove('dragging');
 }
 document.addEventListener('dragover', event => {
   if (event.dataTransfer.types.includes('Files')) {
     event.preventDefault();
-    $('stage').classList.add('dragging');
+    const configTarget = !auth.youtube && youtubePanel.contains(event.target) &&
+      [...event.dataTransfer.items].some(item => item.kind === 'file' && (!item.type || item.type === 'application/json'));
+    $('stage').classList.toggle('dragging', !configTarget);
+    youtubePanel.classList.toggle('dragging', configTarget);
   }
 });
 document.addEventListener('dragleave', event => {
@@ -1335,7 +1370,14 @@ document.addEventListener('dragleave', event => {
 document.addEventListener('drop', event => {
   event.preventDefault();
   clearDragHighlight();
-  importFiles([...event.dataTransfer.files]);
+  const files = [...event.dataTransfer.files];
+  const config = files.find(file => /\.json$/i.test(file.name) || file.type === 'application/json');
+  if (config) {
+    if (files.length === 1 && !auth.youtube && youtubePanel.contains(event.target)) importYouTubeConfig(config);
+    else status('Drop the Google Desktop OAuth JSON by itself onto the disconnected YouTube panel.');
+    return;
+  }
+  importFiles(files);
 });
 
 const stackedPanels = matchMedia('(max-width: 700px)');

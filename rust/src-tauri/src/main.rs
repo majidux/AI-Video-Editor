@@ -91,7 +91,8 @@ fn start(engine_dir: &Path, data: &Path, exports: &Path) -> Result<(Engine, Url)
         for line in lines.map_while(std::result::Result::ok) {
             if let Some(address) = line.strip_prefix("browser ") {
                 if let Ok(target) = Url::parse(address) {
-                    if target.scheme() == "https" && target.host_str() == Some("auth.openai.com") {
+                    if target.scheme() == "https" && matches!(target.host_str(),
+                        Some("auth.openai.com" | "accounts.google.com" | "console.cloud.google.com" | "studio.youtube.com")) {
                         let _ = open::that(target.as_str());
                     }
                 }

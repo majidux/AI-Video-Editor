@@ -186,3 +186,9 @@ textarea { padding: 9px; resize: vertical; width: 100%; }
 .picture video { object-fit: contain; background: black; }
 
 .picture video:not(#video) { pointer-events: none; }
+
+.youtube { display: grid; grid-template-columns: 1fr auto; align-items: center; flex-shrink: 0; gap: 5px 10px; padding: 10px 13px; border-top: 1px solid var(--edge); }
+.youtube.dragging { outline: 2px dashed var(--accent); outline-offset: -3px; }
+#youtubeAuthStatus { grid-column: 1 / -1; }
+#studio { color: var(--accent); padding: 3px 8px; }
+.topActions { flex-wrap: wrap; }

@@ -50,7 +50,8 @@ internal static class Launcher
             if (window.IsDisposed || !line.StartsWith("browser ") ||
                 !Uri.TryCreate(line.Substring(8), UriKind.Absolute, out target) ||
                 target.Scheme != Uri.UriSchemeHttps ||
-                target.Host != "auth.openai.com") continue;
+                (target.Host != "auth.openai.com" && target.Host != "accounts.google.com" &&
+                 target.Host != "console.cloud.google.com" && target.Host != "studio.youtube.com")) continue;
             try { Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true }); }
             catch (Exception error)
             {

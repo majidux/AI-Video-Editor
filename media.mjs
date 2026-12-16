@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -239,6 +239,20 @@ export async function snapshot(project, frame, output, filter = 'scale=640:-2') 
     '-vf', filter, '-frames:v', '1', '-q:v', '3', output]);
 }
 
+export async function thumbnail(project, folder, frame, crop, text) {
+  const fit = 'scale=1280:720:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1280:720';
+  const filters = [cropRect(crop, project), fit];
+  if (text) {
+    await copyFile(process.platform === 'darwin' ? '/System/Library/Fonts/Supplemental/Arial Bold.ttf' : join(process.env.WINDIR || 'C:/Windows', 'Fonts', 'arialbd.ttf'), join(folder, 'thumbnail.ttf'));
+    await writeFile(join(folder, 'thumbnail.txt'), text);
+    filters.push('drawtext=fontfile=thumbnail.ttf:textfile=thumbnail.txt:expansion=none:fontsize=82:fontcolor=white:borderw=4:bordercolor=black:box=1:boxcolor=black@0.60:boxborderw=18:x=60:y=h-th-80');
+  }
+  const image = join(folder, 'thumbnail.jpg');
+  await ff(['-ss', seconds(frame, project.fps), '-i', project.video, '-map', '0:v:0',
+    '-vf', filters.join(','), '-frames:v', '1', '-q:v', '3', image], { cwd: folder });
+  return image;
+}
+
 function stamp(value) {
   const ms = Math.max(0, Math.round(value * 1000));
   const fields = [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60];
@@ -355,7 +369,7 @@ export async function makeSamples(project, progress = () => {}) {
   return frames;
 }
 
-export async function analyze(project, track, progress = () => {}, speechOnly = false) {
+export async function analyze(project, track, progress = () => {}, speechOnly = false, framesOnly = false) {
   const images = [];
   if (!speechOnly) {
     progress('Preparing timeline frames for review…');
@@ -364,6 +378,7 @@ export async function analyze(project, track, progress = () => {}, speechOnly = 
       images.push({ frame, image: `data:image/jpeg;base64,${(await readFile(output)).toString('base64')}` });
     }
   }
+  if (framesOnly) return { images, segments: [], language: '' };
   return { images, ...await transcribe(project, track, progress, speechOnly ? 'activity' : 'transcript') };
 }
 
